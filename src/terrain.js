@@ -112,23 +112,82 @@
       out[0] = _c.r * j; out[1] = _c.g * j; out[2] = _c.b * j;
     }
 
-    /* ---- ground material: procedural micro-detail, no textures --------- */
+    /* ---- ground material ------------------------------------------------
+     * With HD assets: photoscanned textures (grass, dirt, sand, snow, and
+     * triplanar rock on cliffs) blended by height & slope, normal-mapped up
+     * close. The biome palette still drives the hue: uReal sets how much of
+     * the photo's own colour shows (Earth-like worlds high, alien worlds low).
+     * Without assets: procedural micro-detail noise only.                 */
+    const REAL = { lush: 0.7, paradise: 0.7, megaflora: 0.62, ocean: 0.66, frozen: 0.75, desert: 0.6, swamp: 0.55,
+      scorched: 0.4, volcanic: 0.35, barren: 0.5, irradiated: 0.3, toxic: 0.3, crystal: 0.12, glitch: 0.05 };
     function groundMaterial(far) {
       const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0.02 });
+      const tex = SW.Assets && SW.Assets.ready ? SW.Assets.tex : null;
       /* three.js caches programs by onBeforeCompile source — give each variant its own key */
-      m.customProgramCacheKey = () => (far ? "sw-ground-far" : "sw-ground-near");
+      m.customProgramCacheKey = () => "sw-ground-" + (far ? "far" : "near") + (tex ? "-hd" : "");
       m.onBeforeCompile = (sh) => {
-        sh.vertexShader = "varying vec3 vWPos;\n" + sh.vertexShader
-          .replace("#include <project_vertex>", "#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;");
-        sh.fragmentShader = "varying vec3 vWPos;\n" + SW.Shaders.NOISE + sh.fragmentShader.replace(
-          "#include <color_fragment>",
-          "#include <color_fragment>\n" +
+        sh.vertexShader = "varying vec3 vWPos;\nvarying vec3 vWNor;\n" + sh.vertexShader
+          .replace("#include <project_vertex>", "#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNor = normalize(mat3(modelMatrix) * objectNormal);");
+        let pre = "varying vec3 vWPos;\nvarying vec3 vWNor;\n" + SW.Shaders.NOISE;
+        let colorCode =
           "  float dd = length(vWPos - cameraPosition);\n" +
           "  float d1 = swNoise2(vWPos.xz * 0.045);\n" +
-          "  float d2 = swNoise2(vWPos.xz * 0.31);\n" +
-          "  float d3 = mix(swNoise2(vWPos.xz * 1.9), 0.5, smoothstep(35.0, 150.0, dd));\n" +
-          "  diffuseColor.rgb *= 0.74 + 0.26 * d1 + 0.18 * d2 + 0.16 * d3;\n"
-        );
+          "  float d2 = swNoise2(vWPos.xz * 0.31);\n";
+        let normalCode = "";
+        if (!tex) {
+          colorCode +=
+            "  float d3 = mix(swNoise2(vWPos.xz * 1.9), 0.5, smoothstep(35.0, 150.0, dd));\n" +
+            "  diffuseColor.rgb *= 0.74 + 0.26 * d1 + 0.18 * d2 + 0.16 * d3;\n";
+        } else {
+          const U = { tGrassC: tex.grass.color, tDirtC: tex.dirt.color, tSandC: tex.sand.color, tSnowC: tex.snow.color, tRockC: tex.rock.color,
+            tGrassN: tex.grass.normal, tDirtN: tex.dirt.normal, tRockN: tex.rock.normal };
+          for (const k in U) sh.uniforms[k] = { value: U[k] };
+          sh.uniforms.uWaterY = { value: hasWater ? field.waterY : -1e9 };
+          sh.uniforms.uSnowLine = { value: snowLine };
+          sh.uniforms.uReal = { value: REAL[planet.biomeKey] !== undefined ? REAL[planet.biomeKey] : 0.5 };
+          pre += "uniform sampler2D " + Object.keys(U).join(", ") + ";\nuniform float uWaterY, uSnowLine, uReal;\n" +
+            "vec3 swTex(sampler2D t, vec2 uv) { return sRGBToLinear(texture2D(t, uv)).rgb; }\n";
+          colorCode +=
+            "  vec3 wn = normalize(vWNor);\n" +
+            "  float slope = 1.0 - wn.y;\n" +
+            "  vec2 uvT = vWPos.xz * 0.21;\n" +
+            "  float macro = swNoise2(vWPos.xz * 0.018);\n" +
+            "  float wRock = smoothstep(0.24, 0.46, slope + (macro - 0.5) * 0.12);\n" +
+            "  float wSand = uWaterY > -1e8 ? 1.0 - smoothstep(uWaterY + 1.0, uWaterY + 3.2, vWPos.y + (d2 - 0.5) * 1.5) : 0.0;\n" +
+            "  float wSnow = smoothstep(uSnowLine - 4.0, uSnowLine + 3.0, vWPos.y + (macro - 0.5) * 8.0);\n" +
+            "  float wDirt = smoothstep(0.42, 0.72, swNoise2(vWPos.xz * 0.03) * 0.75 + d2 * 0.25);\n" +
+            "  vec3 base = mix(swTex(tGrassC, uvT), swTex(tDirtC, uvT * 0.9), wDirt);\n" +
+            "  base = mix(base, swTex(tSandC, uvT * 0.8), wSand);\n" +
+            (far
+              ? "  base = mix(base, swTex(tRockC, vWPos.xz * 0.06), wRock);\n"
+              : "  vec3 bw = pow(abs(wn), vec3(4.0)); bw /= (bw.x + bw.y + bw.z);\n" +
+                "  vec3 rk = swTex(tRockC, vWPos.zy * 0.1) * bw.x + swTex(tRockC, vWPos.xz * 0.1) * bw.y + swTex(tRockC, vWPos.xy * 0.1) * bw.z;\n" +
+                "  base = mix(base, rk, wRock);\n") +
+            "  base = mix(base, swTex(tSnowC, uvT * 0.7), wSnow * (1.0 - wRock * 0.7));\n" +
+            /* break up tiling with large-scale tonal variation */
+            "  base *= 0.82 + 0.36 * macro;\n" +
+            "  float lumB = dot(base, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "  vec3 vc = diffuseColor.rgb;\n" +
+            "  float lumV = max(dot(vc, vec3(0.2126, 0.7152, 0.0722)), 0.02);\n" +
+            "  vec3 alien = vc * clamp(lumB / 0.16, 0.25, 2.6);\n" +
+            "  vec3 photo = base * mix(vec3(1.0), vc / lumV * 0.22 + 0.78, 0.5);\n" +
+            "  diffuseColor.rgb = mix(alien, photo, uReal) * (0.9 + 0.2 * d1);\n";
+          if (!far) {
+            normalCode =
+              "  {\n" +
+              "    float nk = 0.9 * (1.0 - smoothstep(50.0, 200.0, length(vWPos - cameraPosition)));\n" +
+              "    vec3 wn2 = normalize(vWNor);\n" +
+              "    vec2 uvN = vWPos.xz * 0.21;\n" +
+              "    vec3 tn = mix(texture2D(tGrassN, uvN).xyz, texture2D(tDirtN, uvN * 0.9).xyz, wDirt);\n" +
+              "    tn = mix(tn, texture2D(tRockN, vWPos.xz * 0.1).xyz, wRock) * 2.0 - 1.0;\n" +
+              "    vec3 nW = normalize(vec3(wn2.x + tn.x * nk, wn2.y, wn2.z + tn.y * nk));\n" +
+              "    normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);\n" +
+              "  }\n";
+          }
+        }
+        sh.fragmentShader = pre + sh.fragmentShader
+          .replace("#include <color_fragment>", "#include <color_fragment>\n" + colorCode)
+          .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n" + normalCode);
       };
       return m;
     }
@@ -233,6 +292,7 @@
         T.queue.push({ key, kx: n.kx, kz: n.kz, lod: n.lod, ring: n.ring });
       }
       T.queue.sort((a, b) => a.ring - b.ring);
+      T._coverDirty = true;
       if (T.water) T.water.position.set(cx * CHUNK, field.waterY, cz * CHUNK);
     };
 
@@ -260,6 +320,7 @@
         }
       }
       T.setFarHole(T.lastCx, T.lastCz, ring);
+      if (built || T._coverDirty) { T._coverDirty = false; T.syncCover(); }
       return T.queue.length;
     };
 
@@ -309,6 +370,16 @@
         T.setFarHole(T.lastCx, T.lastCz, T._ring === undefined ? -1 : T._ring);
       }
     }
+    T.syncCover = function () {
+      if (!SW.Flora || !SW.Flora.coverChunk || T.lastCx === null) return;
+      for (const ch of T.chunks.values()) {
+        const want = !ch.lod && Math.max(Math.abs(ch.kx - T.lastCx), Math.abs(ch.kz - T.lastCz)) <= 1;
+        if (want && ch.cover === undefined) ch.cover = SW.Flora.coverChunk(T, ch);
+        else if (!want && ch.cover) { SW.Flora.uncoverChunk(ch); ch.cover = undefined; }
+        else if (!want && ch.cover === null) ch.cover = undefined;
+      }
+    };
+
     /* drop far-ring quads inside the square already covered by near chunks.
        Far vertices sit on chunk edges, so quads are fully in or fully out. */
     T.setFarHole = function (cx, cz, ring) {

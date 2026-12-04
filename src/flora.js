@@ -26,7 +26,12 @@
 
   /* ---- archetype geometry builders: return [{geo, mat, isFoliage}] ------ */
   function partsFor(sp, rng) {
-    const trunkMat = new THREE.MeshStandardMaterial({ color: sp.trunkColor.clone().convertSRGBToLinear(), roughness: 0.92, vertexColors: true });
+    const hd = SW.Assets && SW.Assets.ready;
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: hd ? sp.trunkColor.clone().lerp(new THREE.Color("#ffffff"), 0.45).convertSRGBToLinear() : sp.trunkColor.clone().convertSRGBToLinear(),
+      roughness: 0.92, vertexColors: true,
+      map: hd ? SW.Assets.tex.bark.color : null, normalMap: hd ? SW.Assets.tex.bark.normal : null,
+    });
     const leafMat = new THREE.MeshStandardMaterial({
       color: sp.leafColor.clone().convertSRGBToLinear(), roughness: 0.78, flatShading: FACETED[sp.archetype] === true, vertexColors: true,
       emissive: sp.glow ? sp.leafColor.clone().convertSRGBToLinear() : 0x000000, emissiveIntensity: sp.glow ? 0.55 : 0,
@@ -212,6 +217,28 @@
         "  transformed.x += sin(uTime * 2.1 + gp) * position.y * 0.22;"
       );
     };
+    if (SW.Assets && SW.Assets.ready) {
+      const M = SW.Assets.models;
+      const rockTint = new THREE.Color("#ffffff").lerp(new THREE.Color(T.planet.palette.rock), 0.55).convertSRGBToLinear();
+      S.rockModels = ["moon_rock_02", "moon_rock_03", "rock_09"].map((n) => {
+        const mat = M[n].mat.clone(); mat.color.copy(rockTint);
+        return { geo: M[n].geos[0], mat };
+      });
+      /* ground cover: ferns + sorrel, tinted toward this world's foliage */
+      const leaf = (T.planet.floraSpecies && T.planet.floraSpecies[0]) ? T.planet.floraSpecies[0].leafColor.clone() : new THREE.Color(T.planet.palette.grassHi);
+      const real = { lush: 0.25, paradise: 0.25, megaflora: 0.35, ocean: 0.3, swamp: 0.45, frozen: 0.5 }[T.planet.biomeKey];
+      const leafTint = new THREE.Color("#ffffff").lerp(leaf, real !== undefined ? real : 0.7).convertSRGBToLinear();
+      const fernMat = M.fern_02.mat.clone(); fernMat.color.copy(leafTint);
+      const sorrelMat = M.shrub_sorrel_01.mat.clone(); sorrelMat.color.copy(leafTint);
+      S.cover = [
+        { geo: M.fern_02.geos[0], mat: fernMat, scale: [1.2, 2.4], n: 9 },
+        { geo: M.fern_02.geos[1], mat: fernMat, scale: [1.2, 2.4], n: 9 },
+        { geo: M.shrub_sorrel_01.geos[1], mat: sorrelMat, scale: [9, 18], n: 6 },
+        { geo: M.shrub_sorrel_01.geos[4], mat: sorrelMat, scale: [9, 18], n: 6 },
+      ];
+      for (const r of S.rockModels) T.sharedGeos.add(r.geo);
+      for (const c of S.cover) T.sharedGeos.add(c.geo);
+    }
     T._floraShared = S;
     return S;
   }
@@ -293,7 +320,7 @@
 
     /* ---------- grass carpet ---------- */
     if (density >= 2 && planet.biomeKey !== "barren") {
-      const nGrass = 160 + density * 60;
+      const nGrass = Math.round((160 + density * 60) * (S.cover ? 0.35 : 1));
       const gi = new THREE.InstancedMesh(S.grassGeo, S.grassMat, nGrass);
       let placed = 0;
       for (let i = 0; i < nGrass; i++) {
@@ -313,24 +340,40 @@
       grp.add(gi);
     }
 
-    /* ---------- rocks ---------- */
+    /* ---------- rocks: photoscanned boulders when HD assets are loaded ---------- */
     const nRocks = rng.int(3, 9);
-    const ri = new THREE.InstancedMesh(S.rockGeo, S.rockMat, nRocks);
+    const rockModels = S.rockModels;
+    const groups = rockModels ? rockModels.map(() => []) : [[]];
     for (let i = 0; i < nRocks; i++) {
       const lx = rng.float(-CH / 2, CH / 2), lz = rng.float(-CH / 2, CH / 2);
       const wx = kx * CH + lx, wz = kz * CH + lz;
       const h = field.height(wx, wz);
-      _dummy.position.set(lx, h + 0.1, lz);
-      _dummy.rotation.set(rng.angle(), rng.angle(), rng.angle());
       const s = rng.float(0.5, 3.2);
-      _dummy.scale.set(s, s * rng.float(0.6, 1.1), s);
+      const mi = rockModels ? rng.weighted([[0, 0.45], [1, 0.35], [2, 0.2]]) : 0;   /* lighter scans more often */
+      if (rockModels) {
+        const k = (s * 2) / rockModels[mi].geo.userData.size;      /* metres → boulder */
+        _dummy.position.set(lx, h - s * 0.18, lz);
+        _dummy.rotation.set(rng.float(-0.25, 0.25), rng.angle(), rng.float(-0.25, 0.25));
+        _dummy.scale.set(k, k * rng.float(0.7, 1.2), k);
+      } else {
+        _dummy.position.set(lx, h + 0.1, lz);
+        _dummy.rotation.set(rng.angle(), rng.angle(), rng.angle());
+        _dummy.scale.set(s, s * rng.float(0.6, 1.1), s);
+      }
       if (s > 1.3) T.solids.push({ x: wx, z: wz, r: s * 0.85, chunk: key });
       _dummy.updateMatrix();
-      ri.setMatrixAt(i, _dummy.matrix);
+      groups[mi].push(_dummy.matrix.clone());
     }
-    ri.instanceMatrix.needsUpdate = true;
-    ri.castShadow = true; ri.receiveShadow = true;
-    grp.add(ri);
+    groups.forEach((mats, mi) => {
+      if (!mats.length) return;
+      const ri = rockModels
+        ? new THREE.InstancedMesh(rockModels[mi].geo, rockModels[mi].mat, mats.length)
+        : new THREE.InstancedMesh(S.rockGeo, S.rockMat, mats.length);
+      mats.forEach((m, i) => ri.setMatrixAt(i, m));
+      ri.instanceMatrix.needsUpdate = true;
+      ri.castShadow = true; ri.receiveShadow = true;
+      grp.add(ri);
+    });
 
     /* ---------- mineral deposits (mineable, element-bearing) ---------- */
     if (rng.chance(0.55)) {
@@ -368,5 +411,42 @@
     }
   }
 
-  SW.Flora = { species, populateChunk };
+  /* ground cover is heavy-ish, so only the 3×3 chunks around the player get it;
+     terrain.js adds / removes it as the player moves */
+  const COVER_BIOMES = { lush: 1, paradise: 1, megaflora: 1, ocean: 1, swamp: 1, toxic: 1, frozen: 0.35 };
+  function coverChunk(T, ch) {
+    const S = sessionShared(T);
+    if (!S.cover || !COVER_BIOMES[T.planet.biomeKey] || T.planet.flora.level < 2) return null;
+    const CH = SW.Terrain.CHUNK, field = T.field;
+    const rng = SW.RNG(T.planet.seedStr + ":cover" + ch.kx + "," + ch.kz);
+    const g = new THREE.Group();
+    const dens = COVER_BIOMES[T.planet.biomeKey] * (0.6 + T.planet.flora.level * 0.2);
+    for (const c of S.cover) {
+      const n = Math.round(c.n * dens * 2.2);
+      const im = new THREE.InstancedMesh(c.geo, c.mat, n);
+      let placed = 0;
+      for (let i = 0; i < n; i++) {
+        const lx = rng.float(-CH / 2, CH / 2), lz = rng.float(-CH / 2, CH / 2);
+        const wx = ch.kx * CH + lx, wz = ch.kz * CH + lz;
+        const h = field.height(wx, wz);
+        if (h < field.waterY + 0.8) continue;
+        const sl = Math.abs(field.height(wx + 1.5, wz) - h) + Math.abs(field.height(wx, wz + 1.5) - h);
+        if (sl > 1.6) continue;
+        _dummy.position.set(lx, h - 0.05, lz);
+        _dummy.rotation.set(0, rng.angle(), 0);
+        _dummy.scale.setScalar(rng.float(c.scale[0], c.scale[1]));
+        _dummy.updateMatrix();
+        im.setMatrixAt(placed++, _dummy.matrix);
+      }
+      im.count = placed;
+      im.instanceMatrix.needsUpdate = true;
+      im.receiveShadow = true;
+      g.add(im);
+    }
+    ch.group.add(g);
+    return g;
+  }
+  function uncoverChunk(ch) { if (ch.cover) { ch.group.remove(ch.cover); ch.cover = null; } }
+
+  SW.Flora = { species, populateChunk, coverChunk, uncoverChunk };
 })(window.SW = window.SW || {});

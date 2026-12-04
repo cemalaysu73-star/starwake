@@ -41,12 +41,18 @@
     const f = $("fade"); f.style.opacity = "0";
 
     const saved = SW.Save.load();
-    const btnC = $("btn-continue");
-    if (saved) {
-      btnC.disabled = false;
-      $("menu-msg").textContent = "Saved journey found — seed \"" + saved.galaxySeed + "\", " +
-        Object.keys((saved.discoveries && saved.discoveries.planets) || {}).length + " worlds charted.";
-    }
+    const btnC = $("btn-continue"), btnN = $("btn-new");
+    btnN.disabled = true;
+    const msg = $("menu-msg");
+    /* photoscanned assets load while you read the title screen */
+    SW.Assets.load((n, total) => { msg.textContent = "Loading photoscanned assets… " + Math.min(n, total) + " / " + total; })
+      .then((ok) => {
+        btnN.disabled = false;
+        if (saved) btnC.disabled = false;
+        msg.textContent = (ok ? "" : "HD assets unavailable (serve the folder over http) — using procedural look. ") +
+          (saved ? "Saved journey found — seed \"" + saved.galaxySeed + "\", " +
+            Object.keys((saved.discoveries && saved.discoveries.planets) || {}).length + " worlds charted." : "");
+      });
     /* shareable seeds: index.html?seed=anything */
     const qs = new URLSearchParams(location.search).get("seed");
     if (qs) $("seed-input").value = qs.slice(0, 40);
