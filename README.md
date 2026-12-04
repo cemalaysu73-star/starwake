@@ -7,7 +7,7 @@ No install, no build step — every star, world, creature and sky is generated f
 
 [**▶ Play in your browser**](https://cemalaysu73-star.github.io/starwake/) · [Controls](#controls) · [How it works](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
-![A ringed ice world eclipsing its sun](docs/screenshots/space-ringed-world.jpg)
+![A world eclipsing its sun, corona rays spilling around the limb](docs/screenshots/eclipse.jpg)
 
 </div>
 
@@ -21,16 +21,19 @@ produces the same universe, so you can share worlds with friends
 
 | | |
 |---|---|
+| ![A living world from orbit](docs/screenshots/world-from-orbit.jpg) | ![Banded gas giant](docs/screenshots/gas-giant.jpg) |
 | ![Leafy forest with bark and shadows](docs/screenshots/surface-afternoon.jpg) | ![Photoscanned ground up close](docs/screenshots/ground-detail.jpg) |
-| ![Aurora over a frozen world](docs/screenshots/night-aurora.jpg) | ![Eclipse in orbit](docs/screenshots/space-ringed-world.jpg) |
+| ![Aurora over a frozen world](docs/screenshots/night-aurora.jpg) | ![Ringed ice world](docs/screenshots/space-ringed-world.jpg) |
 
 ## Features
 
-**Universe** — seeded galaxy of star systems (6 star classes, 4 factions, 7 economies, conflict levels), 14 world archetypes from verdant and oceanic to volcanic, crystalline and *anomalous*, each re-coloured and re-shaped per planet.
+**Universe** — seeded galaxy of star systems with banded, stormy gas giants, comets with ion & dust tails, and distant spiral galaxies;  (6 star classes, 4 factions, 7 economies, conflict levels), 14 world archetypes from verdant and oceanic to volcanic, crystalline and *anomalous*, each re-coloured and re-shaped per planet.
 
-**Graphics** — photoscanned ground (grass, dirt, sand, snow, triplanar rock on cliffs) normal-mapped and tinted per world, scanned boulders, ferns and shrubs, trees with photographed leaf-cluster crowns and bark · HDR pipeline with MSAA, bloom, sun god-rays, lens ghosts, per-world colour grading, chromatic aberration, vignette and film grain · GPU-procedural planets (oceans with sun glint, ice caps, lava seas, drifting cloud shells, lit atmospheres) · nebula skybox · animated sun · real-time sun shadows · single-pass sky shader with a perspective cloud deck, silver linings, sunsets, galaxy band, shooting stars, moons and auroras · 7 km horizon that fades into atmospheric fog.
+**Graphics** — photoscanned ground (grass, dirt, sand, snow, triplanar rock on cliffs) normal-mapped and tinted per world, scanned boulders, ferns and shrubs, trees with photographed leaf-cluster crowns and bark · HDR pipeline with MSAA, bloom, sun god-rays, lens ghosts, per-world colour grading, chromatic aberration, vignette and film grain · GPU-procedural planets (domain-warped continents, bump-lit mountains, craters, oceans with sun glint, ice caps, lava seas, cloud shadows, ring shadows, limb-scattering atmospheres) · nebula skybox · animated sun · real-time sun shadows · single-pass sky shader with a perspective cloud deck, silver linings, sunsets, galaxy band, shooting stars, moons and auroras · 7 km horizon that fades into atmospheric fog.
 
 **Planets** — streamed terrain blending ten landform profiles (continents, mountains, dunes, mesas, canyons, islands, craters, spires…), procedural flora species with rarity and yields, animated fauna that graze, flee, hunt and attack, storms that intensify hazards, oceans you can swim in.
+
+**Flight** — inertial steering, banking hull, spring camera with boost/surge shake, twin engine trails, re-entry plasma, space dust and speed streaks.
 
 **Gameplay** — a guided *Journey* plus endless milestones · survival (hazard lining, life support, shields) · field tool mining with heat · Survey Lens discoveries that pay credits · fabricator · **Wardens**: planetary drones that react to strip-mining and hunting · **beacons**: ruins with lore, crashed pods, caches and humming monoliths, visible as pillars of light through the fog · **raider ambushes** in lawless systems · asteroid mining · stations with per-system markets, upgrades and repairs · galaxy map and jump drive · photo mode · autosave.
 

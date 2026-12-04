@@ -222,9 +222,9 @@
       "<span>Flora</span><b>" + planet.flora.richness + "</b>" +
       "<span>Fauna</span><b>" + planet.fauna.richness + "</b>" +
       "<span>Weather</span><b>" + planet.weather.word + "</b>" +
-      "<span>Resources</span><b>" + resNames + "</b>" +
+      "<span>Resources</span><b>" + (resNames || "—") + "</b>" +
       "</div>" +
-      '<div class="ap-dist">' + Math.round(dist) + " u — keep flying in to make planetfall</div>";
+      '<div class="ap-dist">' + Math.round(dist) + (planet.gas ? " u — gas giant: no landing · scan by flying close" : " u — keep flying in to make planetfall") + "</div>";
     el.classList.add("show");
   };
 

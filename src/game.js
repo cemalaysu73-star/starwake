@@ -87,6 +87,8 @@
       b.visible = false; E.scene.add(b); return b;
     });
 
+    G.trails = SW.Ship.createTrails(E.scene);
+    G.shake = 0;
     SW.HUD.init(G);
     SW.Objectives.init(saved && saved.objectives, (o) => {
       G.units += o.reward;
@@ -110,6 +112,7 @@
   function pickStartPlanet(sys) {
     let best = sys.planets[0], bs = -1e9;
     for (const p of sys.planets) {
+      if (p.gas) continue;
       const s = -Math.max(p.hazard.day, p.hazard.night) * 2 + p.flora.level * 0.6 + p.fauna.level * 0.6 - p.sentinel.level * 0.4 + (p.waterLevel >= 0 ? 0.5 : 0);
       if (s > bs) { bs = s; best = p; }
     }
@@ -477,14 +480,24 @@
 
   /* ======================= CAMERA ======================= */
   function updateChaseCamera(dt, snap) {
-    const E = SW.Engine, m = G.ship.mesh;
-    const boost = G.ship.boost || 0, pulse = G.ship.pulse.active ? 1 : 0;
-    _v1.set(0, 6.5, 22 + boost * 6 + pulse * 10).applyQuaternion(m.quaternion).add(m.position);
+    const E = SW.Engine, m = G.ship.mesh, ship = G.ship;
+    const boost = ship.boost || 0, pulse = ship.pulse.active ? 1 : 0;
+    const ang = ship.ang || { p: 0, y: 0, r: 0 };
+    /* the camera swings outside the turn and drops back under acceleration */
+    _v1.set(ang.y * 4.5, 6.5 - ang.p * 3, 22 + boost * 7 + pulse * 14).applyQuaternion(m.quaternion).add(m.position);
     if (snap) E.camera.position.copy(_v1);
-    else E.camera.position.lerp(_v1, 1 - Math.exp(-dt * 7));
-    _v2.set(0, 2, -40).applyQuaternion(m.quaternion).add(m.position);
+    else E.camera.position.lerp(_v1, 1 - Math.exp(-dt * (pulse ? 10 : 6)));
+    _v2.set(-ang.y * 6, 2, -40).applyQuaternion(m.quaternion).add(m.position);
     E.camera.up.set(0, 1, 0).applyQuaternion(m.quaternion);
     E.camera.lookAt(_v2);
+    /* shake: boost rumble, surge drive, hits, re-entry */
+    G.shake = Math.max(G.shake * Math.exp(-dt * 4), boost * 0.12 + pulse * 0.35 + (G.entryHeat || 0) * 0.9);
+    if (G.shake > 0.01 && !snap) {
+      const t = G.elapsed * 37;
+      E.camera.position.x += Math.sin(t * 1.3) * G.shake * 0.6;
+      E.camera.position.y += Math.sin(t * 1.7 + 1) * G.shake * 0.5;
+      E.camera.rotation.z += Math.sin(t * 0.9 + 2) * G.shake * 0.006;
+    }
     const targetFov = 72 + boost * 8 + pulse * 26;
     E.camera.fov += (targetFov - E.camera.fov) * Math.min(1, dt * 3);
     E.camera.updateProjectionMatrix();
@@ -514,7 +527,22 @@
     }
 
     const info = SW.Ship.update(ship, dt, { mode: "space", engineMul: G.upgrades.engine, pulseMul: G.upgrades.pulse, pulseBlocked });
+    /* re-entry: plasma builds on the nose as you dive into an atmosphere */
+    let heat = 0;
+    if (nearest && !nearest.gas && nd < nearest.radius * 1.4) {
+      _v1.copy(nearest.worldPos).sub(ship.mesh.position).normalize();
+      const closing = ship.vel.dot(_v1);
+      if (closing > 60) heat = Math.min(1, (1 - nd / (nearest.radius * 1.4)) * 1.6) * Math.min(1, closing / 300) * nearest.atmoDensity;
+    }
+    G.entryHeat = (G.entryHeat || 0) + (heat - (G.entryHeat || 0)) * Math.min(1, dt * 3);
+    ship.mesh.userData.heat.material.opacity = G.entryHeat * 0.95;
+    ship.mesh.userData.heat.scale.setScalar(10 + G.entryHeat * 18 + Math.random() * 3 * G.entryHeat);
     updateChaseCamera(dt);
+    G.trails.update(ship, E.camera.position, dt, true);
+    if (E.post) {
+      E.post.uniforms.uCA.value = 0.012 + ship.pulse.charge * 0.045 + G.entryHeat * 0.03;
+      if (G.entryHeat > 0.05) E.post.flash([1.6, 0.6, 0.2], G.entryHeat * 0.12);
+    }
     SW.Audio.setLoop("engine", true, 0.04 + ship.throttle * 0.12 + (ship.pulse.active ? 0.2 : 0));
     SW.Audio.setLoop("wind", false, 0);
     G.space.update(dt, G.elapsed, E.camera.position);
@@ -533,7 +561,22 @@
 
     if (nearest && nd < nearest.radius * 2.6) {
       SW.HUD.approach(nearest, nd);
-      if (nd < nearest.radius * 0.55) enterAtmosphere(nearest);
+      if (nearest.gas) {
+        /* scan from orbit: gas giants count as discoveries */
+        if (nd < nearest.radius * 1.2) {
+          const d = SW.Scanner.register(G.discoveries, "planets", nearest.seedStr, { name: nearest.name, type: "Gas Giant", system: G.sys.name, kind: "planets" });
+          if (d) { d.reward = Math.round(3500 * G.upgrades.scan); G.units += d.reward; SW.HUD.discovery(d); SW.Audio.play("scan"); }
+        }
+        /* no surface: crushing pressure shoves you back out */
+        if (nd < nearest.radius * 0.05) {
+          _v1.copy(ship.mesh.position).sub(nearest.worldPos).normalize();
+          ship.mesh.position.copy(nearest.worldPos).addScaledVector(_v1, nearest.radius * 1.05);
+          ship.vel.copy(_v1).multiplyScalar(220);
+          damageShip(12);
+          G.shake = 1.2;
+          if (!G._gasT || G.elapsed - G._gasT > 4) { G._gasT = G.elapsed; SW.HUD.toast("⚠ Crushing pressure — gas giants have no surface to land on", "bad"); }
+        }
+      } else if (nd < nearest.radius * 0.55) enterAtmosphere(nearest);
     } else SW.HUD.approach(null);
 
     if (sd < 340) {
@@ -729,7 +772,11 @@
   function updateAtmo(dt) {
     const s = G.surf;
     const info = SW.Ship.update(G.ship, dt, { mode: "atmo", heightAt: s.heightAt, ceiling: CEILING, engineMul: G.upgrades.engine });
+    G.entryHeat = Math.max(0, (G.entryHeat || 0) - dt * 0.5);
+    G.ship.mesh.userData.heat.material.opacity = G.entryHeat * 0.9;
     updateChaseCamera(dt);
+    G.trails.update(G.ship, SW.Engine.camera.position, dt, true);
+    if (SW.Engine.post) SW.Engine.post.uniforms.uCA.value = 0.012;
     updateSurfaceCommon(dt, G.ship.mesh.position, 6);
     s.fauna.update(dt, G.ship.mesh.position, s.rng, faunaHooks());
     s.wardens.update(dt, G.ship.mesh.position, false, null);
@@ -754,6 +801,8 @@
     const E = SW.Engine, s = G.surf, P = G.playerState;
     const panelOpen = !!SW.HUD.openPanel;
     setFov(74);
+    G.trails.clear();
+    G.ship.mesh.userData.heat.material.opacity = 0;
 
     let res = { speed: 0, swimming: false, underwater: false, sprinting: false };
     if (!panelOpen) {

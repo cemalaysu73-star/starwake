@@ -63,7 +63,15 @@
     }
     grp.add(gear);
     grp.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-    grp.userData = { glows, gear };
+    const bank = new THREE.Group();
+    while (grp.children.length) bank.add(grp.children[0]);
+    grp.add(bank);
+    /* re-entry heat shield glow on the nose */
+    const heat = new THREE.Sprite(new THREE.SpriteMaterial({ map: SW.Engine.softTexture(), color: 0xff7a2a, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    heat.position.set(0, 0, -6.5); heat.scale.set(14, 14, 1);
+    bank.add(heat);
+    grp.userData = { glows, gear, bank, heat };
     return grp;
   }
 
@@ -92,23 +100,34 @@
     const I = SW.Input, m = ship.mesh;
     const md = I.consumeMouse();
 
-    /* orientation: mouse = pitch/yaw, Q/E = roll */
-    const sens = 0.0018;
-    const pitch = -md.y * sens;
-    const yaw = -md.x * sens;
-    let roll = 0;
-    if (I.keys["KeyA"]) roll += 1.9 * dt;
-    if (I.keys["KeyD"]) roll -= 1.9 * dt;
-    /* arrows as alternative steering */
-    let p2 = 0, y2 = 0;
-    if (I.keys["ArrowUp"]) p2 -= 1.2 * dt;
-    if (I.keys["ArrowDown"]) p2 += 1.2 * dt;
-    if (I.keys["ArrowLeft"]) y2 += 1.2 * dt;
-    if (I.keys["ArrowRight"]) y2 -= 1.2 * dt;
-
-    _e.set(pitch + p2, yaw + y2, roll, "YXZ");
+    /* orientation: mouse sets a target turn RATE; the hull eases toward it
+       (inertia), and turns slow down at high speed so manoeuvres feel heavy */
+    if (!ship.ang) ship.ang = { p: 0, y: 0, r: 0 };
+    const sdt = Math.max(dt, 1 / 240);
+    const agility = 1 / (1 + ship.boost * 0.6 + (ship.pulse.active ? 2.5 : 0));
+    const maxRate = 2.4 * agility;
+    let tp = Math.max(-maxRate, Math.min(maxRate, -md.y * 0.0018 / sdt));
+    let ty = Math.max(-maxRate, Math.min(maxRate, -md.x * 0.0018 / sdt));
+    let tr = 0;
+    if (I.keys["KeyA"]) tr += 1.9;
+    if (I.keys["KeyD"]) tr -= 1.9;
+    if (I.keys["ArrowUp"]) tp -= 1.2;
+    if (I.keys["ArrowDown"]) tp += 1.2;
+    if (I.keys["ArrowLeft"]) ty += 1.2;
+    if (I.keys["ArrowRight"]) ty -= 1.2;
+    const k = Math.min(1, dt * 7);
+    ship.ang.p += (tp - ship.ang.p) * k;
+    ship.ang.y += (ty - ship.ang.y) * k;
+    ship.ang.r += (tr - ship.ang.r) * Math.min(1, dt * 5);
+    _e.set(ship.ang.p * dt, ship.ang.y * dt, ship.ang.r * dt, "YXZ");
     _q.setFromEuler(_e);
     m.quaternion.multiply(_q);
+    /* cosmetic: the hull banks into yaw and noses into pitch */
+    const bank = m.userData.bank;
+    if (bank) {
+      bank.rotation.z += ((-ship.ang.y * 0.42 + ship.ang.r * 0.12) - bank.rotation.z) * Math.min(1, dt * 6);
+      bank.rotation.x += ((ship.ang.p * 0.08) - bank.rotation.x) * Math.min(1, dt * 6);
+    }
 
     /* atmo auto-level: gently roll toward horizon */
     if (opts.mode === "atmo") {
@@ -173,5 +192,58 @@
     return { speed: ship.vel.length() };
   }
 
-  SW.Ship = { buildMesh, createState, update };
+  /* ---- engine trails: two camera-facing ribbons that fade along their length ---- */
+  function createTrails(scene) {
+    const N = 48;
+    const mk = () => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3));
+      geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3));
+      const idx = [];
+      for (let i = 0; i < N - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      geo.setIndex(idx);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
+        depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      return { mesh, pts: [], t: 0 };
+    };
+    const R = { ribbons: [mk(), mk()] };
+    const _p = new THREE.Vector3(), _d = new THREE.Vector3(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
+    R.update = function (ship, camPos, dt, visible) {
+      const glows = ship.mesh.userData.glows;
+      const power = ship.throttle * 0.6 + ship.boost * 1.2 + (ship.pulse.active ? 2.5 : 0);
+      const col = ship.pulse.active ? [0.9, 1.3, 2.4] : [0.3, 1.1, 1.8];
+      for (let r = 0; r < 2; r++) {
+        const rb = R.ribbons[r];
+        rb.mesh.visible = visible && power > 0.05;
+        if (!rb.mesh.visible) { rb.pts.length = 0; continue; }
+        glows[r].getWorldPosition(_p);
+        if (rb.pts.length && rb.pts[0].distanceToSquared(_p) > 250 * 250 && !ship.pulse.active) rb.pts.length = 0;   /* teleport / scene change */
+        rb.pts.unshift(_p.clone());
+        if (rb.pts.length > N) rb.pts.length = N;
+        const pos = rb.mesh.geometry.attributes.position.array, c = rb.mesh.geometry.attributes.color.array;
+        const n = rb.pts.length;
+        for (let i = 0; i < N; i++) {
+          const pi = rb.pts[Math.min(i, n - 1)];
+          const pj = rb.pts[Math.min(i + 1, n - 1)];
+          _d.copy(pi).sub(pj); if (_d.lengthSq() < 1e-6) _d.set(0, 0, 1);
+          _v.copy(camPos).sub(pi);
+          _w.crossVectors(_d, _v).normalize();
+          const f = 1 - i / (N - 1);
+          const width = (0.35 + power * 0.55) * (0.3 + 0.7 * f);
+          pos[i * 6] = pi.x + _w.x * width; pos[i * 6 + 1] = pi.y + _w.y * width; pos[i * 6 + 2] = pi.z + _w.z * width;
+          pos[i * 6 + 3] = pi.x - _w.x * width; pos[i * 6 + 4] = pi.y - _w.y * width; pos[i * 6 + 5] = pi.z - _w.z * width;
+          const a = (i < n ? f * f : 0) * Math.min(1, power);
+          for (let s = 0; s < 2; s++) { c[i * 6 + s * 3] = col[0] * a; c[i * 6 + s * 3 + 1] = col[1] * a; c[i * 6 + s * 3 + 2] = col[2] * a; }
+        }
+        rb.mesh.geometry.attributes.position.needsUpdate = true;
+        rb.mesh.geometry.attributes.color.needsUpdate = true;
+      }
+    };
+    R.clear = function () { for (const rb of R.ribbons) { rb.pts.length = 0; rb.mesh.visible = false; } };
+    return R;
+  }
+
+  SW.Ship = { buildMesh, createState, update, createTrails };
 })(window.SW = window.SW || {});

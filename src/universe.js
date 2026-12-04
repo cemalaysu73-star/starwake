@@ -91,7 +91,7 @@
     for (let m = 0; m < nMoons; m++) {
       moons.push({
         name: SW.Names.moon(r, sys.culture),
-        radius: r.float(9, 22), dist: r.float(2.1, 3.4) + m * 1.2,
+        radius: r.float(32, 75), dist: r.float(2.1, 3.4) + m * 1.2,
         speed: r.float(0.02, 0.06) * r.sign(), phase: r.angle(),
         color: r.pick(["#9a948c", "#b0a89c", "#8a8a94", "#c8bca8"]),
       });
@@ -108,9 +108,9 @@
       name: SW.Names.planet(r, sys.culture),
       biomeKey, typeLabel: descriptor + " " + B.label.replace(" Planet", " World"),
       classLabel: B.label,
-      radius: r.float(70, 170) * (biomeKey === "megaflora" ? 1.25 : 1),
-      orbitDist: 2600 + idx * r.float(1500, 2100),
-      orbitAngle: r.angle(), orbitY: r.float(-500, 500),
+      radius: r.float(260, 520) * (biomeKey === "megaflora" ? 1.2 : 1),
+      orbitDist: 6000 + idx * r.float(4200, 5600),
+      orbitAngle: r.angle(), orbitY: r.float(-1500, 1500),
       spinSpeed: r.float(0.004, 0.014) * r.sign(),
       dayLength: r.float(420, 980),                     /* seconds per full cycle */
       dayPhase: r.float(0, 1),
@@ -142,6 +142,43 @@
       floraSpecies: null, faunaSpecies: null, mineralSpecies: null,
     };
     return planet;
+  }
+
+  /* gas giants: banded, stormy, ringed, not landable — but scannable from orbit */
+  const GAS_PALETTES = [
+    ["#e8d2a8", "#c08a5a", "#f4e8d0", "#9a6040", "#d8b080"],      /* tawny */
+    ["#9ec8e8", "#4a7ab8", "#d8ecf8", "#2a4a88", "#7aa8d8"],      /* ice blue */
+    ["#d8a8e8", "#8a5ab8", "#f0d8f8", "#5a2a78", "#b888d8"],      /* violet */
+    ["#e8b890", "#c85a3a", "#f8e0c8", "#7a2a1a", "#e09060"],      /* rust storm */
+    ["#b8e0c0", "#5a9a7a", "#e0f4e8", "#2a5a4a", "#8ac8a0"],      /* methane green */
+  ];
+  function makeGasGiant(sys, idx, rng) {
+    const r = SW.RNG(sys.seed + ":gas");
+    const bands = r.pick(GAS_PALETTES);
+    const pal = {
+      grassLo: bands[1], grassHi: bands[0], rock: bands[3], cliff: bands[3], sand: bands[2], water: bands[1], snow: bands[2],
+      skyZenith: bands[1], skyHorizon: bands[4], sunset: bands[4], night: "#05060c", sun: "#ffffff", fog: bands[4], clouds: bands[2],
+    };
+    const moons = [];
+    for (let m = 0; m < r.int(2, 4); m++) {
+      moons.push({ name: SW.Names.moon(r, sys.culture), radius: r.float(40, 95), dist: r.float(1.9, 2.4) + m * 0.75,
+        speed: r.float(0.01, 0.035) * r.sign(), phase: r.angle(), color: r.pick(["#9a948c", "#b0a89c", "#c8bca8", "#a8b4c0", "#c89a7a"]) });
+    }
+    return {
+      seedStr: sys.seed + ":gas", sysIndex: sys.index, idx, gas: true,
+      name: SW.Names.planet(r, sys.culture), typeLabel: "Gas Giant", classLabel: "Gas Giant",
+      radius: r.float(1300, 2100),
+      orbitDist: 6000 + idx * 5000 + r.float(4000, 9000), orbitAngle: r.angle(), orbitY: r.float(-2500, 2500),
+      spinSpeed: r.float(0.003, 0.008) * r.sign(), atmoDensity: 1, cloudCover: 0, cloudSpeed: 1,
+      waterLevel: -1, lavaWater: false, palette: pal, bands, moons,
+      rings: r.chance(0.6) ? { inner: r.float(1.3, 1.5), outer: r.float(1.9, 2.5), color: bands[2], opacity: r.float(0.35, 0.7), tilt: r.float(-0.45, 0.45) } : null,
+      storm: { lat: r.float(-0.45, 0.45), lon: r.angle(), size: r.float(0.08, 0.16) },
+      hazard: { type: "none", day: 0, night: 0, label: "Crushing pressure" },
+      sentinel: { level: 0, label: "None" }, flora: { richness: "None", level: 0 }, fauna: { richness: "None", level: 0 },
+      weather: { word: r.pick(["Hypersonic jet streams", "Planet-wide storms", "Ammonia cloud decks", "Endless lightning"]), types: ["none"], stormChance: 0 },
+      resources: { common: [], uncommon: [], rare: [] },
+      dayLength: 600, dayPhase: 0, terrain: null,
+    };
   }
 
   const sysCache = new Map();
@@ -183,6 +220,8 @@
 
     const nPlanets = starCls === "E" ? rng.int(1, 3) : rng.int(2, 6);
     for (let i = 0; i < nPlanets; i++) sys.planets.push(makePlanet(sys, i, rng));
+    /* most systems also have a gas giant on an outer orbit */
+    if (starCls !== "E" && rng.chance(0.72)) sys.planets.push(makeGasGiant(sys, nPlanets, rng));
 
     if (sysCache.size > 60) sysCache.clear();  /* keep memory bounded */
     sysCache.set(key, sys);
