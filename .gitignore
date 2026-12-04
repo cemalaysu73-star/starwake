@@ -1,0 +1,17 @@
+# OS / editor junk
+Thumbs.db
+desktop.ini
+.DS_Store
+*~
+.vscode/
+.idea/
+
+# local tooling & agent config (never publish)
+.claude/
+.env
+.env.*
+
+# logs / scratch
+*.log
+err.txt
+node_modules/
