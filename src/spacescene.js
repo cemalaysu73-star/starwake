@@ -111,13 +111,21 @@
           vec3 col;
           if (wet) {
             float d = h / uWaterLevel;
-            col = mix(uWater * 0.18, uWater, smoothstep(0.25, 1.0, d));
-            col = mix(col, uSand * 0.85, smoothstep(uWaterLevel - 0.01, uWaterLevel, h) * 0.55);
+            col = mix(uWater * 0.14, uWater * 0.9, smoothstep(0.25, 1.0, d));
+            /* turquoise shallows over the continental shelf instead of a sand outline */
+            float shelf = smoothstep(uWaterLevel - 0.05, uWaterLevel, h);
+            col = mix(col, uWater * 1.25 + vec3(0.0, 0.05, 0.045), shelf * 0.55);
           } else {
             float t = uWaterLevel > 0.0 ? (h - uWaterLevel) / (1.0 - uWaterLevel) : h;
             t = clamp(t * 1.5, 0.0, 1.0);
             col = mix(uLo, uHi, smoothstep(0.0, 0.45, t));
-            if (uWaterLevel > 0.0) col = mix(uSand, col, smoothstep(0.0, 0.05, t));
+            /* climate: moist vs dry regions, drier toward the equator band */
+            float moist = swFbm3(n0 * 3.2 + uSeed * 1.3, 4);
+            float dry = smoothstep(0.55, 0.78, moist + (0.25 - abs(n0.y)) * 0.35);
+            col = mix(col, uLo * 0.8, smoothstep(0.35, 0.15, moist) * 0.45);
+            col = mix(col, mix(uSand, uRock, 0.45) * 0.85, dry * 0.5);
+            /* only a whisper of beach, blended into the land colour */
+            if (uWaterLevel > 0.0) col = mix(mix(uSand, col, 0.6), col, smoothstep(0.0, 0.018, t));
             col = mix(col, uRock, smoothstep(0.42, 0.82, t));
             col = mix(col, uSnow * 0.8, smoothstep(0.86, 0.98, t) * 0.85);
             col *= 0.85 + 0.3 * swNoise3(n0 * 40.0 + uSeed);

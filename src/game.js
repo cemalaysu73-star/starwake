@@ -104,6 +104,12 @@
     else { G.mode = "SPACE"; SW.HUD.setMode("SPACE"); }
 
     SW.HUD.setUnits(G.units);
+    {
+      const vis = G.space.group.visible;
+      G.space.group.visible = true;
+      try { E.renderer.compile(E.scene, E.camera); } catch (err) { /* best effort */ }
+      G.space.group.visible = vis;
+    }
     G.running = true;
     G._step = loop;
     requestAnimationFrame(loop);
@@ -128,6 +134,7 @@
   /* ======================= SYSTEMS ======================= */
   function loadSystem(index, first) {
     const E = SW.Engine;
+    if (G.preSurf) { disposeSurface(G.preSurf); G.preSurf = null; }
     if (G.space) { E.scene.remove(G.space.group); G.space.dispose(); }
     if (G.combat) G.combat.dispose();
     G.sysIndex = index;
@@ -172,14 +179,16 @@
   };
 
   /* ======================= SURFACE SESSIONS ======================= */
-  function buildSurface(planet) {
+  /* build a surface session; hidden surfaces are pre-loaded while you approach */
+  function makeSurface(planet) {
     const E = SW.Engine;
     const root = new THREE.Group();
+    root.visible = false;
     E.scene.add(root);
     const T = SW.Terrain.createSurface(planet, root);
     const sky = SW.Sky.create(planet, G.sys);
     root.add(sky.group);
-    G.surf = {
+    return {
       root, T, sky, planet,
       weather: SW.Weather.create(planet, root),
       fauna: SW.Fauna.createManager(T, root),
@@ -192,13 +201,17 @@
       rng: SW.RNG(planet.seedStr + ":live"),
       lastAlert: 0,
     };
+  }
+
+  function activateSurface(surf) {
+    const E = SW.Engine, planet = surf.planet;
+    G.surf = surf;
+    surf.root.visible = true;
     G.planet = planet;
     G.planetIdx = planet.idx;
     G.space.group.visible = false;
     G.combat.clear();
     E.scene.fog = new THREE.FogExp2(lin(planet.palette.fog), 0.0006);
-
-    /* per-world colour grade */
     if (E.post) {
       const f = lin(planet.palette.fog), avg = (f.r + f.g + f.b) / 3 || 1;
       const k = planet.biomeKey === "glitch" ? 0.3 : 0.12;
@@ -206,18 +219,36 @@
     }
   }
 
-  function destroySurface() {
+  /* hide the active surface but keep it loaded (fast return from orbit) */
+  function deactivateSurface() {
     const E = SW.Engine, s = G.surf;
     if (!s) return;
-    s.T.dispose(); s.sky.dispose(); s.weather.dispose(); s.fauna.dispose();
-    s.mining.dispose(); s.scanner.clearMarkers(); s.wardens.dispose(); s.poi.dispose(); s.fx.dispose();
-    E.scene.remove(s.root);
-    SW.Engine.disposeGroup(s.root);
+    s.root.visible = false;
+    s.mining.beam.visible = false; s.mining.impact.visible = false;
     E.scene.fog = null;
     G.surf = null;
     G.space.group.visible = true;
     G.lamp.intensity = 0;
     if (E.post) E.post.grade([1, 1, 1.02], [0, 0, 0.004], 1.1);
+    if (G.preSurf && G.preSurf !== s) disposeSurface(G.preSurf);
+    G.preSurf = s;
+  }
+
+  function disposeSurface(s) {
+    if (!s) return;
+    s.T.dispose(); s.sky.dispose(); s.weather.dispose(); s.fauna.dispose();
+    s.mining.dispose(); s.scanner.clearMarkers(); s.wardens.dispose(); s.poi.dispose(); s.fx.dispose();
+    SW.Engine.scene.remove(s.root);
+    SW.Engine.disposeGroup(s.root);
+  }
+
+  function buildSurface(planet) { activateSurface(makeSurface(planet)); }
+
+  function destroySurface() {
+    const s = G.surf;
+    deactivateSurface();
+    if (G.preSurf === s) G.preSurf = null;
+    disposeSurface(s);
   }
 
   /* build the near field before the first frame so we never see a void */
@@ -239,8 +270,8 @@
   }
 
   /* find flat dry ground near (x,z) */
-  function findLandingSpot(x0, z0) {
-    const s = G.surf, sol = s.T.solids, fl = s.T.floraColliders;
+  function findLandingSpot(x0, z0, surf) {
+    const s = surf || G.surf, sol = s.T.solids, fl = s.T.floraColliders;
     const clear = (x, z) => {
       for (const o of sol) if (o.r > 0 && Math.hypot(o.x - x, o.z - z) < o.r + 9) return false;
       for (const f of fl) if (f.species.mega && Math.hypot(f.pos.x - x, f.pos.z - z) < f.r + 18) return false;
@@ -288,46 +319,147 @@
     G.lastLand = { pos: G.playerState.pos.clone() };
   }
 
+  /* ---- seamless planetfall ---------------------------------------------
+   * The surface is pre-loaded while you approach. Diving in, you punch
+   * through a bright cloud layer: at its densest the space scene is swapped
+   * for the surface and you keep flying — same heading, same speed — then
+   * the clouds thin out below you. Climbing out reverses it: the sky goes
+   * black, stars come out, and you break into orbit.                     */
+  const _qa = new THREE.Quaternion(), _yAxis = new THREE.Vector3(0, 1, 0);
+
+  function preloadSurface(planet, dt) {
+    if (G.preSurf && G.preSurf.planet !== planet && !G.entry) { disposeSurface(G.preSurf); G.preSurf = null; }
+    if (planet && !G.preSurf) G.preSurf = makeSurface(planet);
+    if (G.preSurf && G.preSurf.planet === planet) {
+      const S = G.preSurf;
+      if (!S.spot) S.spot = quickSpot(S);
+      S.T.update(S.spot.x, S.spot.z, 0, true);
+      S.T.pump(2.5);
+      S.warmT = (S.warmT || 0) + (dt || 0);
+      if (S.warmT > 0.25) { S.warmT = 0; warmSurface(S); }
+    }
+  }
+
+  /* draw the hidden surface into a tiny offscreen target so its geometry and
+     shader variants reach the GPU during the approach, not on the swap frame */
+  function warmSurface(S) {
+    const E = SW.Engine;
+    if (!G.warmRT) {
+      G.warmRT = new THREE.WebGLRenderTarget(4, 4);
+      G.warmCam = new THREE.PerspectiveCamera(120, 1, 1, 20000);
+    }
+    const cam = G.warmCam;
+    cam.position.set(S.spot.x, Math.max(S.spot.h, S.T.field.waterY) + 650, S.spot.z);
+    cam.lookAt(S.spot.x, S.spot.h, S.spot.z - 300);
+    const spaceVis = G.space.group.visible, fog = E.scene.fog;
+    if (!S.warmFog) S.warmFog = new THREE.FogExp2(lin(S.planet.palette.fog), 0.0006);
+    G.space.group.visible = false; S.root.visible = true; E.scene.fog = S.warmFog;
+    const prev = E.renderer.getRenderTarget();
+    E.renderer.setRenderTarget(G.warmRT);
+    E.renderer.render(E.scene, cam);
+    E.renderer.setRenderTarget(prev);
+    S.root.visible = false; G.space.group.visible = spaceVis; E.scene.fog = fog;
+  }
+
+  /* a flat, dry landing site found from heights alone (no chunks needed) */
+  function quickSpot(S) {
+    for (let r = 0; r < 900; r += 30)
+      for (let a = 0; a < Math.PI * 2; a += 0.5) {
+        const x = Math.cos(a) * r, z = Math.sin(a) * r, h = S.heightAt(x, z);
+        if (h < S.T.field.waterY + 2) continue;
+        if (Math.abs(S.heightAt(x + 6, z) - h) + Math.abs(S.heightAt(x, z + 6) - h) < 3) return { x, z, h };
+      }
+    return { x: 0, z: 0, h: Math.max(S.heightAt(0, 0), S.T.field.waterY + 1) };
+  }
+
   function enterAtmosphere(planet) {
-    if (G.transition) return;
-    G.transition = true;
+    if (G.entry || G.exit) return;
+    G.entry = { planet, t: 0, swapped: false, color: lin(planet.palette.skyHorizon).lerp(new THREE.Color(1, 1, 1), 0.35) };
     SW.Audio.play("land");
-    SW.HUD.fade(() => {
-      buildSurface(planet);
-      const spot = findLandingSpot(0, 0);
-      primeTerrain(spot.x, spot.z);
-      G.ship.mesh.position.set(spot.x, Math.max(spot.h, G.surf.T.field.waterY) + 520, spot.z + 300);
-      G.ship.mesh.quaternion.setFromEuler(new THREE.Euler(-0.28, 0, 0, "YXZ"));
-      G.ship.vel.set(0, -40, -110).applyQuaternion(G.ship.mesh.quaternion);
-      G.ship.landed = false;
-      G.mode = "ATMO";
-      SW.HUD.setMode("ATMO");
-      SW.HUD.approach(null);
-      G.stats.planetfalls++;
-      SW.HUD.banner(planet.name, planet.typeLabel + " · " + planet.hazard.label + " · " + planet.weather.word);
-      registerPlanet(planet);
-      G.saveNow();
-      G.transition = false;
-    }, 600);
+  }
+
+  function swapIntoSurface(e) {
+    const planet = e.planet;
+    if (!G.preSurf || G.preSurf.planet !== planet) { if (G.preSurf) disposeSurface(G.preSurf); G.preSurf = makeSurface(planet); }
+    const surf = G.preSurf;
+    G.preSurf = null;
+    const T = surf.T;
+    const spot = surf.spot || (surf.spot = quickSpot(surf));
+    T.update(spot.x, spot.z, 0, false);          /* builds the far ring only if pre-loading never got that far */
+    T.pump(8);
+    /* keep pitch & heading relative to the planet's local "up" */
+    const m = G.ship.mesh;
+    const up = _v1.copy(m.position).sub(planet.worldPos).normalize();
+    _qa.setFromUnitVectors(up, _yAxis);
+    m.quaternion.premultiply(_qa);
+    _v2.set(0, 0, -1).applyQuaternion(m.quaternion);
+    const pitch = Math.max(-0.55, Math.min(0.2, Math.asin(Math.max(-1, Math.min(1, _v2.y)))));
+    const yaw = Math.atan2(-_v2.x, -_v2.z);
+    m.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, "YXZ"));
+    const speed = Math.min(Math.max(G.ship.vel.length(), 120), 260);
+    _v2.set(0, 0, -1).applyQuaternion(m.quaternion);
+    m.position.set(spot.x, Math.max(spot.h, T.field.waterY) + 640, spot.z);   /* right over the streamed-in area */
+    G.ship.vel.copy(_v2).multiplyScalar(speed);
+    if (G.ship.ang) { G.ship.ang.p = G.ship.ang.y = G.ship.ang.r = 0; }
+    G.ship.landed = false;
+    activateSurface(surf);
+    surf.T.update(m.position.x, m.position.z, 0, false);
+    G.trails.clear();
+    G.mode = "ATMO";
+    SW.HUD.setMode("ATMO");
+    SW.HUD.approach(null);
+    G.stats.planetfalls++;
+    SW.HUD.banner(planet.name, planet.typeLabel + " · " + planet.hazard.label + " · " + planet.weather.word);
+    registerPlanet(planet);
+    G.saveNow();
   }
 
   function leaveAtmosphere() {
-    if (G.transition) return;
-    G.transition = true;
-    SW.HUD.fade(() => {
-      const planet = G.planet;
-      destroySurface();
-      _v1.set(0.4, 0.75, 0.5).normalize();
-      G.ship.mesh.position.copy(planet.worldPos).addScaledVector(_v1, planet.radius * 1.8);
-      faceShip(_v2.copy(planet.worldPos).addScaledVector(_v1, planet.radius * 4));
-      G.ship.vel.copy(_v1).multiplyScalar(160);
-      G.mode = "SPACE";
-      SW.HUD.setMode("SPACE");
-      G.planet = null; G.planetIdx = -1;
-      SW.Objectives.event({ type: "orbit" }, G);
-      G.saveNow();
-      G.transition = false;
-    }, 500);
+    if (G.exit || G.entry) return;
+    G.exit = { t: 0, swapped: false, color: lin(G.planet.palette.skyHorizon).multiplyScalar(0.6) };
+  }
+
+  function swapIntoSpace(e) {
+    const planet = G.planet;
+    const m = G.ship.mesh;
+    /* emerge over the day side, heading preserved relative to "up" */
+    const up = _v1.copy(G.space.sun.position).sub(planet.worldPos).normalize()
+      .applyAxisAngle(_yAxis, 0.6).add(new THREE.Vector3(0, 0.35, 0)).normalize();
+    deactivateSurface();
+    _qa.setFromUnitVectors(_yAxis, up);
+    m.quaternion.premultiply(_qa);
+    m.position.copy(planet.worldPos).addScaledVector(up, planet.radius * 1.7);   /* well above the entry trigger */
+    _v2.set(0, 0, -1).applyQuaternion(m.quaternion);
+    if (_v2.dot(up) < 0.25) {                 /* make sure we're actually climbing away */
+      _v2.addScaledVector(up, 0.6).normalize();
+      faceShip(_v3.copy(m.position).add(_v2));
+    }
+    G.ship.vel.copy(_v2).multiplyScalar(Math.max(160, G.ship.vel.length()));
+    G.trails.clear();
+    G.mode = "SPACE";
+    SW.HUD.setMode("SPACE");
+    G.planet = null; G.planetIdx = -1;
+    SW.Objectives.event({ type: "orbit" }, G);
+    G.saveNow();
+  }
+
+  /* drives both transitions; runs every frame */
+  function tickTransitions(dt) {
+    const post = SW.Engine.post;
+    const e = G.entry || G.exit;
+    if (!e) return;
+    e.t += dt;
+    const IN = G.entry ? 0.75 : 0.55, OUT = G.entry ? 1.25 : 0.9;
+    let w;
+    if (e.t < IN) w = Math.pow(e.t / IN, 1.6);
+    else {
+      if (!e.swapped) { e.swapped = true; if (G.entry) swapIntoSurface(e); else swapIntoSpace(e); }
+      w = Math.max(0, 1 - (e.t - IN) / OUT);
+    }
+    G.cloudFog = G.entry ? w : 0;
+    G.shake = Math.max(G.shake, w * (G.entry ? 0.9 : 0.4));
+    if (post) { post.uniforms.uFlashCol.value.set(e.color.r * 1.4, e.color.g * 1.4, e.color.b * 1.4); post.uniforms.uFlash.value = w * 0.96; }
+    if (e.t >= IN + OUT) { G.entry = null; G.exit = null; G.cloudFog = 0; }
   }
 
   function landShip() {
@@ -521,6 +653,8 @@
     if (nearest && nd < nearest.radius * 1.8) pulseBlocked = true;
     const sd = ship.mesh.position.distanceTo(G.space.stationDock);
     if (sd < 900) pulseBlocked = true;
+    /* stream the surface in while we approach a landable world */
+    preloadSurface(nearest && !nearest.gas && nd < nearest.radius * 1.9 ? nearest : null, dt);
     if (pulseBlocked && SW.Input.keys["Space"] && ship.throttle > 0.3 && (!G._pbT || G.elapsed - G._pbT > 3)) {
       G._pbT = G.elapsed;
       SW.HUD.toast(G.combat.pirates.length ? "Surge drive jammed by hostile ships" : "Surge drive blocked — too close to a mass", "bad");
@@ -576,7 +710,11 @@
           G.shake = 1.2;
           if (!G._gasT || G.elapsed - G._gasT > 4) { G._gasT = G.elapsed; SW.HUD.toast("⚠ Crushing pressure — gas giants have no surface to land on", "bad"); }
         }
-      } else if (nd < nearest.radius * 0.55) enterAtmosphere(nearest);
+      } else if (nd < nearest.radius * 0.6) {
+        /* only when actually descending toward the surface */
+        _v1.copy(nearest.worldPos).sub(ship.mesh.position).normalize();
+        if (ship.vel.dot(_v1) > 20) enterAtmosphere(nearest);
+      }
     } else SW.HUD.approach(null);
 
     if (sd < 340) {
@@ -721,7 +859,7 @@
       E.scene.fog.density = 0.05;
     } else {
       E.scene.fog.color.copy(L.fogColor);
-      E.scene.fog.density = 0.00042 * (0.55 + G.planet.atmoDensity) * (1 + s.weather.storm * 3) * (1 + L.night * 0.25);
+      E.scene.fog.density = 0.00042 * (0.55 + G.planet.atmoDensity) * (1 + s.weather.storm * 3) * (1 + L.night * 0.25) * (1 + (G.cloudFog || 0) * 30);
     }
     if (s.T.waterUniforms) s.T.waterUniforms.uSky.value.copy(L.fogColor);
 
@@ -793,7 +931,7 @@
     } else SW.HUD.interact(null);
     _v1.set(0, 0, -1).applyQuaternion(G.ship.mesh.quaternion);
     SW.HUD.compass(Math.atan2(-_v1.x, -_v1.z), G.ship.mesh.position, s.poi.markers());
-    if (G.ship.wantOrbit) leaveAtmosphere();
+    if (G.ship.mesh.position.y > CEILING - 60) leaveAtmosphere();
   }
 
   /* ======================= ON FOOT ======================= */
@@ -1066,6 +1204,7 @@
       }
     } else I.consumeMouse();
 
+    if (!paused) tickTransitions(dt);
     if (G.mode !== "SPACE" || paused) { G.beams[0].visible = G.beams[1].visible = false; }
     if (G.mode !== "FOOT" && G.surf) SW.Audio.setLoop("mine", false, 0);
     if (G.surf) G.surf.mining.beam.visible = G.surf.mining.beam.visible && G.mode === "FOOT" && !paused;

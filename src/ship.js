@@ -5,73 +5,137 @@
 (function (SW) {
   "use strict";
 
+  /* hull paint with procedural panel lines, a spine stripe and weathering */
+  function hullMaterial(color, accent, opts) {
+    const m = new THREE.MeshStandardMaterial(Object.assign({ color, metalness: 0.55, roughness: 0.34 }, opts || {}));
+    m.userData.accent = { value: accent };
+    m.customProgramCacheKey = () => "sw-hull";
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uAccent = m.userData.accent;
+      sh.vertexShader = "varying vec3 vHullP;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n  vHullP = position;");
+      sh.fragmentShader = "varying vec3 vHullP;\nuniform vec3 uAccent;\n" + sh.fragmentShader.replace("#include <color_fragment>",
+        "#include <color_fragment>\n" +
+        "  { vec3 q = vHullP;\n" +
+        "    float lz = smoothstep(0.035, 0.0, abs(fract(q.z * 0.62) - 0.5) - 0.465);\n" +
+        "    float lx = smoothstep(0.035, 0.0, abs(fract(q.x * 0.8 + 0.25) - 0.5) - 0.465);\n" +
+        "    diffuseColor.rgb *= 1.0 - max(lz, lx) * 0.45;\n" +
+        "    float stripe = smoothstep(0.32, 0.26, abs(q.x)) * step(0.2, q.y);\n" +
+        "    diffuseColor.rgb = mix(diffuseColor.rgb, uAccent, stripe * 0.85);\n" +
+        "    float grime = fract(sin(dot(floor(q.xz * 3.0), vec2(12.9898, 78.233))) * 43758.5453);\n" +
+        "    diffuseColor.rgb *= 0.93 + grime * 0.1; }");
+    };
+    return m;
+  }
+
   function buildMesh(seed) {
     const rng = SW.RNG("ship:" + seed);
     const grp = new THREE.Group();
     const hue = rng.float(0, 1);
-    const primary = new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(hue, 0.5, 0.55).convertSRGBToLinear(), metalness: 0.8, roughness: 0.32 });
-    const accent = new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL((hue + 0.5) % 1, 0.75, 0.5).convertSRGBToLinear(), metalness: 0.7, roughness: 0.35 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x22262e, metalness: 0.6, roughness: 0.55 });
-    const canopy = new THREE.MeshStandardMaterial({ color: 0x54c8e8, metalness: 0.9, roughness: 0.08, transparent: true, opacity: 0.85 });
+    const paintC = new THREE.Color().setHSL(hue, 0.42, 0.52).convertSRGBToLinear();
+    const accentC = new THREE.Color().setHSL((hue + 0.5) % 1, 0.75, 0.5).convertSRGBToLinear();
+    const paint = hullMaterial(paintC, accentC);
+    const paintDS = hullMaterial(paintC, accentC, { side: THREE.DoubleSide });
+    const accent = new THREE.MeshStandardMaterial({ color: accentC, metalness: 0.5, roughness: 0.35 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x1c2028, metalness: 0.75, roughness: 0.45 });
+    const metal = new THREE.MeshStandardMaterial({ color: 0x8a919c, metalness: 0.95, roughness: 0.25 });
+    const glass = new THREE.MeshStandardMaterial({ color: 0x08202c, metalness: 1.0, roughness: 0.06, emissive: 0x0a3848, emissiveIntensity: 0.35 });
+    const glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 2.2, 3.4), toneMapped: false });
 
-    /* fuselage */
-    const body = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.6, 8), primary);
-    grp.add(body);
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.35, 4.4, 4), accent);
-    nose.rotation.x = -Math.PI / 2; nose.rotation.y = Math.PI / 4; nose.position.z = -6;
-    grp.add(nose);
-    /* cockpit */
-    const glass = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 8), canopy);
-    glass.scale.set(1, 0.75, 1.7); glass.position.set(0, 0.95, -1.6);
-    grp.add(glass);
-    /* wings (swept) */
-    for (const s of [-1, 1]) {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.32, 3.4), primary);
-      wing.position.set(3.6 * s, -0.2, 1.6);
-      wing.rotation.z = 0.13 * s; wing.rotation.y = -0.35 * s;
-      grp.add(wing);
-      const tip = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.5, 2.2), accent);
-      tip.position.set(6.1 * s, 0.1, 2.3); grp.add(tip);
-      /* engine pods */
-      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.9, 3.2, 8), dark);
-      pod.rotation.x = Math.PI / 2; pod.position.set(1.9 * s, -0.15, 3.4);
-      grp.add(pod);
+    /* fuselage: lathe-turned, flattened, nose toward −Z */
+    const prof = [[0, -7.4], [0.3, -6.9], [0.75, -5.6], [1.2, -3.6], [1.48, -1.4], [1.56, 1.0], [1.42, 3.2], [1.12, 4.6], [0.8, 5.2], [0.0, 5.25]]
+      .map(([r, y]) => new THREE.Vector2(r, y));
+    const fus = new THREE.LatheGeometry(prof, 40);
+    fus.rotateX(Math.PI / 2);
+    fus.scale(1.15, 0.72, 1);
+    grp.add(new THREE.Mesh(fus, paint));
+
+    /* belly keel + dorsal spine */
+    const keel = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.4, 7.5), dark); keel.position.set(0, -0.82, 0.3); grp.add(keel);
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 5.2), accent); spine.position.set(0, 0.95, 1.9); grp.add(spine);
+
+    /* canopy */
+    const can = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), glass);
+    can.scale.set(0.82, 0.62, 2.1); can.position.set(0, 0.62, -2.7); grp.add(can);
+    const frame = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.06, 6, 32, Math.PI), metal);
+    frame.scale.set(1, 0.75, 1); frame.rotation.y = Math.PI / 2; frame.position.set(0, 0.62, -2.7); grp.add(frame);
+
+    /* swept wings (bevelled extrusion), slight dihedral, wingtip pods */
+    const ws = new THREE.Shape();
+    ws.moveTo(0, -1.4); ws.lineTo(5.6, 1.1); ws.lineTo(6.3, 2.0); ws.lineTo(6.1, 2.7); ws.lineTo(1.3, 2.9); ws.lineTo(0, 2.5); ws.closePath();
+    const wingGeo = new THREE.ExtrudeGeometry(ws, { depth: 0.2, bevelEnabled: true, bevelThickness: 0.07, bevelSize: 0.07, bevelSegments: 2 });
+    wingGeo.rotateX(Math.PI / 2);
+    for (const sgn of [-1, 1]) {
+      const w = new THREE.Mesh(wingGeo, paintDS);
+      w.scale.x = sgn;
+      w.position.set(1.05 * sgn, -0.18, -0.4);
+      w.rotation.z = 0.07 * sgn;
+      grp.add(w);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.1, 0.16), accent);
+      edge.position.set(3.4 * sgn, -0.02, -0.4 + 0.15);
+      edge.rotation.y = -0.42 * sgn; edge.rotation.z = 0.07 * sgn;
+      grp.add(edge);
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 2.8, 12), dark);
+      pod.rotation.x = Math.PI / 2; pod.position.set(7.25 * sgn, 0.25, 1.7); grp.add(pod);
+      /* canards */
+      const cs = new THREE.Shape(); cs.moveTo(0, 0); cs.lineTo(1.5, 0.7); cs.lineTo(1.4, 1.1); cs.lineTo(0, 1.0); cs.closePath();
+      const can2 = new THREE.Mesh(new THREE.ExtrudeGeometry(cs, { depth: 0.1, bevelEnabled: false }), paintDS);
+      can2.geometry.rotateX(Math.PI / 2); can2.scale.x = sgn; can2.position.set(0.9 * sgn, 0.05, -4.9); grp.add(can2);
+      /* canted twin tail fins */
+      const fs = new THREE.Shape(); fs.moveTo(0, 0); fs.lineTo(2.2, 0); fs.lineTo(2.9, 2.1); fs.lineTo(2.2, 2.2); fs.closePath();
+      const fin = new THREE.Mesh(new THREE.ExtrudeGeometry(fs, { depth: 0.12, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 1 }), paintDS);
+      fin.rotation.y = Math.PI / 2; fin.position.set(0.95 * sgn, 0.45, 4.9); fin.rotation.z = 0; fin.rotateX(-0.38 * sgn);
+      grp.add(fin);
     }
-    /* tail fin */
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.35, 2, 2.6), accent);
-    fin.position.set(0, 1.4, 3); grp.add(fin);
 
-    /* engine glow sprites */
+    /* twin engine nacelles with intake rings and glowing nozzles */
     const glows = [];
-    for (const s of [-1, 1]) {
+    for (const sgn of [-1, 1]) {
+      const nac = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.84, 4.6, 32), paint);
+      nac.rotation.x = Math.PI / 2; nac.position.set(1.95 * sgn, -0.1, 2.6); grp.add(nac);
+      const intake = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.12, 8, 32), metal);
+      intake.position.set(1.95 * sgn, -0.1, 0.32); grp.add(intake);
+      const intakeDark = new THREE.Mesh(new THREE.CircleGeometry(0.66, 24), dark);
+      intakeDark.position.set(1.95 * sgn, -0.1, 0.36); intakeDark.rotation.y = Math.PI; grp.add(intakeDark);
+      const noz = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.7, 0.8, 32, 1, true), metal);
+      noz.rotation.x = Math.PI / 2; noz.position.set(1.95 * sgn, -0.1, 5.25); grp.add(noz);
+      const core = new THREE.Mesh(new THREE.CircleGeometry(0.6, 32), glowMat);
+      core.position.set(1.95 * sgn, -0.1, 5.3); grp.add(core);
       const g = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: SW.Engine.softTexture(), color: 0x66ccff, transparent: true,
-        opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false,
+        map: SW.Engine.softTexture(), color: 0x66ccff, transparent: true, opacity: 0.8,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
       }));
-      g.position.set(1.9 * s, -0.15, 5.3); g.scale.set(2.4, 2.4, 1);
+      g.position.set(1.95 * sgn, -0.1, 5.75); g.scale.set(2.4, 2.4, 1);
       grp.add(g); glows.push(g);
     }
-    /* landing gear (toggled) */
+
+    /* landing gear */
     const gear = new THREE.Group();
-    for (const [gx, gz] of [[-1.8, 2.6], [1.8, 2.6], [0, -3.4]]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.6, 6), dark);
-      leg.position.set(gx, -1.5, gz);
-      gear.add(leg);
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.18, 1.1), dark);
-      foot.position.set(gx, -2.3, gz);
-      gear.add(foot);
+    for (const [gx, gz] of [[-2.2, 2.4], [2.2, 2.4], [0, -4.2]]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.17, 1.7, 8), metal);
+      leg.position.set(gx, -1.45, gz); gear.add(leg);
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.55, 0.16, 16), dark);
+      foot.position.set(gx, -2.3, gz); gear.add(foot);
     }
     grp.add(gear);
-    grp.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+
+    /* navigation lights: red port, green starboard, white tail strobe */
+    const lights = [];
+    for (const [x, y, z, c, ph] of [[-7.25, 0.25, 0.5, 0xff3030, 0], [7.25, 0.25, 0.5, 0x30ff60, 0], [0, 1.3, 5.0, 0xffffff, 1]]) {
+      const l = new THREE.Sprite(new THREE.SpriteMaterial({ map: SW.Engine.softTexture(), color: c, transparent: true,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+      l.position.set(x, y, z); l.scale.set(1.3, 1.3, 1);
+      grp.add(l); lights.push({ s: l, ph });
+    }
+
+    grp.traverse((o) => { if (o.isMesh && o.material !== glowMat) { o.castShadow = true; o.receiveShadow = true; } });
     const bank = new THREE.Group();
     while (grp.children.length) bank.add(grp.children[0]);
     grp.add(bank);
-    /* re-entry heat shield glow on the nose */
     const heat = new THREE.Sprite(new THREE.SpriteMaterial({ map: SW.Engine.softTexture(), color: 0xff7a2a, transparent: true, opacity: 0,
       blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-    heat.position.set(0, 0, -6.5); heat.scale.set(14, 14, 1);
+    heat.position.set(0, 0, -7); heat.scale.set(14, 14, 1);
     bank.add(heat);
-    grp.userData = { glows, gear, bank, heat };
+    grp.userData = { glows, gear, bank, heat, lights, glowMat };
     return grp;
   }
 
@@ -188,6 +252,12 @@
     const gl = 0.25 + ship.throttle * 1 + ship.boost * 1.6 + (ship.pulse.active ? 3 : 0);
     for (const g of glows) { g.scale.set(1.6 + gl * 1.6, 1.6 + gl * 1.6, 1); g.material.opacity = Math.min(1, 0.3 + gl * 0.4); }
     m.userData.gear.visible = !!ship.landed || (ship.altitude !== undefined && ship.altitude < 30);
+    const t = performance.now() * 0.001;
+    if (m.userData.lights) for (const l of m.userData.lights) {
+      const on = l.ph ? (t % 1.4 < 0.08 ? 1 : 0) : 0.55 + 0.45 * Math.sin(t * 3);
+      l.s.material.opacity = on; l.s.scale.setScalar(1 + on * 0.8);
+    }
+    if (m.userData.glowMat) m.userData.glowMat.color.setRGB(0.4 + gl * 0.5, 1.2 + gl * 0.9, 2.0 + gl * 1.3);
 
     return { speed: ship.vel.length() };
   }

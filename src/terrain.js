@@ -155,7 +155,8 @@
             "  float wRock = smoothstep(0.24, 0.46, slope + (macro - 0.5) * 0.12);\n" +
             "  float wSand = uWaterY > -1e8 ? 1.0 - smoothstep(uWaterY + 1.0, uWaterY + 3.2, vWPos.y + (d2 - 0.5) * 1.5) : 0.0;\n" +
             "  float wSnow = smoothstep(uSnowLine - 4.0, uSnowLine + 3.0, vWPos.y + (macro - 0.5) * 8.0);\n" +
-            "  float wDirt = smoothstep(0.42, 0.72, swNoise2(vWPos.xz * 0.03) * 0.75 + d2 * 0.25);\n" +
+            "  float dn = swNoise2(vWPos.xz * 0.011) * 0.6 + swNoise2(vWPos.xz * 0.045) * 0.3 + d2 * 0.1;\n" +
+            "  float wDirt = smoothstep(0.38, 0.8, dn) * (1.0 - smoothstep(180.0, 900.0, dd) * 0.75);\n" +
             "  vec3 base = mix(swTex(tGrassC, uvT), swTex(tDirtC, uvT * 0.9), wDirt);\n" +
             "  base = mix(base, swTex(tSandC, uvT * 0.8), wSand);\n" +
             (far
@@ -271,11 +272,11 @@
     };
 
     /* plan which chunks we need; build happens in pump() */
-    T.update = function (px, pz, dt) {
+    T.update = function (px, pz, dt, async) {
       T.time += dt || 0;
       if (T.waterUniforms) T.waterUniforms.uTime.value = T.time;
       const cx = Math.round(px / CHUNK), cz = Math.round(pz / CHUNK);
-      T.updateFar(px, pz);
+      T.updateFar(px, pz, async);
       if (cx === T.lastCx && cz === T.lastCz) return;
       T.lastCx = cx; T.lastCz = cz;
       const need = new Map();
@@ -343,7 +344,10 @@
           const hx = field.height(x + 4, z) - h, hz = field.height(x, z + 4) - h;
           colorAt(x, z, h, Math.min(1, Math.sqrt(hx * hx + hz * hz) * 0.19), _col);
           const k = (j.row * farN + i) * 3;
-          j.pos[k] = lx; j.pos[k + 1] = h - 0.05; j.pos[k + 2] = lz;
+          /* fill shallow puddles in the coarse far ring: at 55 m spacing they
+             read as shards of broken glass; real lakes stay */
+          const hf = (hasWater && h < field.waterY && h > field.waterY - 4) ? field.waterY + 0.4 : h;
+          j.pos[k] = lx; j.pos[k + 1] = hf - 0.05; j.pos[k + 2] = lz;
           j.col[k] = _col[0]; j.col[k + 1] = _col[1]; j.col[k + 2] = _col[2];
         }
       }
@@ -405,10 +409,10 @@
       T.far.geometry.setIndex(idx);
     };
 
-    T.updateFar = function (px, pz) {
+    T.updateFar = function (px, pz, async) {
       const cx = Math.round(px / CHUNK), cz = Math.round(pz / CHUNK);
       if (!farJob && (!T.farCenter || Math.abs(cx - T.farCenter.x) > 5 || Math.abs(cz - T.farCenter.z) > 5)) startFar(cx, cz);
-      if (farJob) stepFar(T.far ? 6 : farN);       /* first build is synchronous */
+      if (farJob) stepFar(T.far ? 6 : (async ? 10 : farN));   /* sync on first use unless pre-loading */
     };
 
     T.dispose = function () {

@@ -47,7 +47,7 @@
       uSunset: { value: lin(pal.sunset) }, uSunCol: { value: lin(pal.sun) },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uFog: { value: lin(pal.fog) },
       uNight: { value: 0 }, uSunsetF: { value: 0 }, uStorm: { value: 0 }, uAtmo: { value: planet.atmoDensity },
-      uTime: { value: 0 }, uCover: { value: planet.cloudCover }, uCloudCol: { value: lin(pal.clouds) },
+      uTime: { value: 0 }, uSpace: { value: 0 }, uCover: { value: planet.cloudCover }, uCloudCol: { value: lin(pal.clouds) },
       uSeed: { value: new THREE.Vector2(rng.float(0, 90), rng.float(0, 90)) },
       uWind: { value: new THREE.Vector2(rng.float(-1, 1), rng.float(-1, 1)).normalize().multiplyScalar(0.012 * planet.cloudSpeed) },
       uBandAxis: { value: new THREE.Vector3(rng.float(-0.6, 0.6), rng.float(0.2, 0.6), 1).normalize() },
@@ -64,7 +64,7 @@
         fragmentShader: SW.Shaders.NOISE + `
           varying vec3 vDir;
           uniform vec3 uZenith, uHorizon, uNightZ, uNightH, uSunset, uSunCol, uSunDir, uFog, uCloudCol, uBandAxis, uBandCol;
-          uniform float uNight, uSunsetF, uStorm, uAtmo, uTime, uCover;
+          uniform float uNight, uSunsetF, uStorm, uAtmo, uTime, uCover, uSpace;
           uniform vec2 uSeed, uWind;
           void main(){
             vec3 nd = normalize(vDir);
@@ -79,13 +79,16 @@
             day = mix(day, uSunset, clamp(sw * 1.15, 0.0, 0.92));
             vec3 night = mix(uNightH, uNightZ, pow(t, 0.6));
             vec3 col = mix(day, night, uNight);
+            /* high altitude: the sky thins to black, only a glowing horizon band remains */
+            col = mix(col, uNightZ * 0.12, uSpace * pow(t, 0.45));
 
             /* --- galaxy band (night) --- */
-            if (uNight > 0.01) {
+            float starVis = max(uNight, uSpace);
+            if (starVis > 0.01) {
               float bd = dot(nd, uBandAxis) * 3.2; float band = exp(-bd * bd);   /* pow(neg, 2.0) is NaN in GLSL */
               float n = swFbm3(nd * 5.0 + vec3(uSeed, 0.0), 5);
               float dust = smoothstep(0.5, 0.72, swFbm3(nd * 11.0 + vec3(uSeed * 0.7, 3.0), 4));
-              col += uBandCol * band * (0.25 + 0.75 * n) * (1.0 - dust * 0.8) * 0.22 * uNight * (1.0 - uStorm);
+              col += uBandCol * band * (0.25 + 0.75 * n) * (1.0 - dust * 0.8) * 0.22 * starVis * (1.0 - uStorm);
             }
 
             /* --- sun --- */
@@ -102,7 +105,7 @@
               float th = 1.0 - uCover * 0.85 - uStorm * 0.25;
               float dens = smoothstep(th, th + 0.22, c);
               float fadeH = smoothstep(0.015, 0.22, nd.y);
-              cloudA = dens * fadeH;
+              cloudA = dens * fadeH * (1.0 - uSpace);
               /* lighting: lit tops, warm undersides at dusk, silver edge near the sun */
               float edge = dens * (1.0 - dens) * 4.0;
               vec3 cDay = uCloudCol * (0.65 + 0.55 * clamp(sd.y * 2.0, 0.0, 1.0));
@@ -257,7 +260,9 @@
       if (SK.storm > 0.01) L.fogColor.lerp(_stormLin, SK.storm * 0.55);
       uniforms.uFog.value.copy(L.fogColor);
 
-      SK.stars.material.opacity = night * (1 - SK.storm * 0.8) * (0.9 + 0.1 * Math.sin(elapsed * 2.3));
+      const altF = Math.min(1, Math.max(0, (camPos.y - 380) / 480));
+      uniforms.uSpace.value = altF * altF * (3 - 2 * altF);
+      SK.stars.material.opacity = Math.max(night, uniforms.uSpace.value) * (1 - SK.storm * 0.8) * (0.9 + 0.1 * Math.sin(elapsed * 2.3));
 
       /* shooting stars */
       meteorT -= dt;

@@ -24,6 +24,7 @@ produces the same universe, so you can share worlds with friends
 | ![A living world from orbit](docs/screenshots/world-from-orbit.jpg) | ![Banded gas giant](docs/screenshots/gas-giant.jpg) |
 | ![Leafy forest with bark and shadows](docs/screenshots/surface-afternoon.jpg) | ![Photoscanned ground up close](docs/screenshots/ground-detail.jpg) |
 | ![Aurora over a frozen world](docs/screenshots/night-aurora.jpg) | ![Ringed ice world](docs/screenshots/space-ringed-world.jpg) |
+| ![The explorer ship](docs/screenshots/ship.jpg) | ![Low-altitude flight](docs/screenshots/flight.jpg) |
 
 ## Features
 
@@ -33,7 +34,7 @@ produces the same universe, so you can share worlds with friends
 
 **Planets** — streamed terrain blending ten landform profiles (continents, mountains, dunes, mesas, canyons, islands, craters, spires…), procedural flora species with rarity and yields, animated fauna that graze, flee, hunt and attack, storms that intensify hazards, oceans you can swim in.
 
-**Flight** — inertial steering, banking hull, spring camera with boost/surge shake, twin engine trails, re-entry plasma, space dust and speed streaks.
+**Flight** — seamless planetfall (the surface streams in while you approach; you punch through the cloud layer and keep flying — no loading screen) and climbing back out to a darkening, starry sky · a detailed explorer ship with twin glowing nacelles and nav lights · inertial steering, banking hull, spring camera with boost/surge shake, twin engine trails, re-entry plasma, space dust and speed streaks.
 
 **Gameplay** — a guided *Journey* plus endless milestones · survival (hazard lining, life support, shields) · field tool mining with heat · Survey Lens discoveries that pay credits · fabricator · **Wardens**: planetary drones that react to strip-mining and hunting · **beacons**: ruins with lore, crashed pods, caches and humming monoliths, visible as pillars of light through the fog · **raider ambushes** in lawless systems · asteroid mining · stations with per-system markets, upgrades and repairs · galaxy map and jump drive · photo mode · autosave.
 
