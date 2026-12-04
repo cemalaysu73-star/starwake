@@ -24,6 +24,86 @@
     return geo;
   }
 
+
+  /* ---- leaf cards ---------------------------------------------------------
+   * Real foliage is drawn the way games do it: many small alpha-tested
+   * quads carrying a photo of a leaf cluster. Normals point away from the
+   * crown centre so the canopy lights like a soft volume.                  */
+  const _up = new THREE.Vector3(0, 1, 0);
+  function pushQuad(A, p, t, b, nrm, ao, flipV) {
+    const base = A.pos.length / 3;
+    const c = [[-0.5, 0], [0.5, 0], [0.5, 1], [-0.5, 1]];
+    for (let k = 0; k < 4; k++) {
+      A.pos.push(p.x + t.x * c[k][0] + b.x * c[k][1], p.y + t.y * c[k][0] + b.y * c[k][1], p.z + t.z * c[k][0] + b.z * c[k][1]);
+      A.nor.push(nrm.x, nrm.y, nrm.z);
+      A.uv.push(c[k][0] + 0.5, flipV ? 1 - c[k][1] : c[k][1]);
+      A.col.push(ao, ao, ao);
+    }
+    A.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  function quadsGeo(A) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(A.pos, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(A.nor, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(A.uv, 2));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(A.col, 3));
+    g.setIndex(A.idx);
+    return g;
+  }
+  /* cluster cards scattered through an ellipsoid crown */
+  function crownCards(A, c, rx, ry, rz, count, size, rng) {
+    const n = new THREE.Vector3(), f = new THREE.Vector3(), t = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      const u = rng.float(-0.6, 1), th = rng.angle(), r = Math.sqrt(1 - u * u);
+      n.set(r * Math.cos(th), u, r * Math.sin(th));
+      const shell = rng.float(0.5, 1.02);
+      p.set(c.x + n.x * rx * shell, c.y + n.y * ry * shell, c.z + n.z * rz * shell);
+      f.set(rng.float(-1, 1), rng.float(-0.4, 1), rng.float(-1, 1)).normalize().lerp(n, 0.55).normalize();
+      t.crossVectors(Math.abs(f.y) > 0.95 ? new THREE.Vector3(1, 0, 0) : _up, f).normalize();
+      b.crossVectors(f, t).normalize();
+      const roll = rng.angle(), cs = Math.cos(roll), sn = Math.sin(roll);
+      const s = size * rng.float(0.75, 1.3);
+      const tt = t.clone().multiplyScalar(cs).addScaledVector(b, sn).multiplyScalar(s);
+      const bb = b.clone().multiplyScalar(cs).addScaledVector(t, -sn).multiplyScalar(s);
+      p.addScaledVector(bb, -0.5);                         /* centre the card on p */
+      const nrm = n.clone().addScaledVector(_up, 0.35).normalize();
+      const ao = (0.42 + 0.58 * (0.5 + 0.5 * n.y)) * (0.55 + 0.45 * shell);
+      pushQuad(A, p, tt, bb, nrm, ao);
+    }
+  }
+  /* a card hinged at `base`, reaching out along `dir`, `width` wide */
+  function branchCard(A, base, dir, len, width, ao) {
+    const d = dir.clone().normalize();
+    const side = new THREE.Vector3().crossVectors(_up, d);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+    side.normalize().multiplyScalar(width);
+    const nrm = new THREE.Vector3().crossVectors(d, side).normalize();
+    if (nrm.y < 0) nrm.negate();
+    nrm.lerp(_up, 0.3).normalize();
+    pushQuad(A, base, side, d.multiplyScalar(len), nrm, ao);
+  }
+
+  const REALF = { lush: 0.85, paradise: 0.9, megaflora: 0.75, ocean: 0.85, swamp: 0.6, frozen: 0.7, desert: 0.7, toxic: 0.35, irradiated: 0.3 };
+  function cardMaterial(tex, sp, glow) {
+    const m = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true, roughness: 0.72,
+      emissive: glow ? sp.leafColor.clone().convertSRGBToLinear() : 0x000000, emissiveIntensity: glow ? 0.35 : 0 });
+    const real = REALF[sp.biome] !== undefined ? REALF[sp.biome] : 0.25;
+    m.userData.tint = { value: sp.leafColor.clone().convertSRGBToLinear() };
+    m.userData.real = { value: real };
+    m.customProgramCacheKey = () => "sw-leafcard";
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uTint = m.userData.tint; sh.uniforms.uReal = m.userData.real;
+      sh.fragmentShader = "uniform vec3 uTint;\nuniform float uReal;\n" + sh.fragmentShader.replace("#include <map_fragment>",
+        "#include <map_fragment>\n" +
+        "  { float l = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));\n" +
+        "    vec3 alien = uTint * l * 2.4;\n" +
+        "    vec3 photo = diffuseColor.rgb * mix(vec3(1.0), uTint / max(dot(uTint, vec3(0.333)), 0.01), 0.3);\n" +
+        "    diffuseColor.rgb = mix(alien, photo, uReal); }");
+    };
+    m.userData.depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
+    return m;
+  }
+
   /* ---- archetype geometry builders: return [{geo, mat, isFoliage}] ------ */
   function partsFor(sp, rng) {
     const hd = SW.Assets && SW.Assets.ready;
@@ -38,6 +118,75 @@
     });
     const P = [];
     const h = sp.height;
+    const L = hd && SW.Assets.leaf;
+    if (L && ["broadleaf", "pine", "palm", "fern"].indexOf(sp.archetype) >= 0) {
+      const A = { pos: [], nor: [], uv: [], col: [], idx: [] };
+      let tex = L.broad, solid = null;
+      if (sp.archetype === "broadleaf") {
+        tex = rng.chance(0.5) ? L.broad : L.willow;
+        P.push({ geo: new THREE.CylinderGeometry(h * 0.045, h * 0.09, h * 1.05, 8).translate(0, h * 0.52, 0), mat: trunkMat });
+        for (const [bx, bz, a] of [[0.16, 0, 0.6], [-0.12, 0.1, 2.2], [0.02, -0.16, 4.1]]) {   /* limbs */
+          const limb = new THREE.CylinderGeometry(h * 0.018, h * 0.03, h * 0.42, 6);
+          limb.translate(0, h * 0.21, 0); limb.rotateZ(0.7); limb.rotateY(a); limb.translate(bx * h * 0.2, h * 0.7, bz * h * 0.2);
+          P.push({ geo: limb, mat: trunkMat });
+        }
+        const c1 = new THREE.Vector3(0, h * 1.05, 0), c2 = new THREE.Vector3(h * 0.24, h * 0.86, h * 0.1), c3 = new THREE.Vector3(-h * 0.2, h * 0.9, -h * 0.12);
+        crownCards(A, c1, h * 0.42, h * 0.32, h * 0.42, 70, h * 0.36, rng);
+        crownCards(A, c2, h * 0.28, h * 0.22, h * 0.28, 30, h * 0.3, rng);
+        crownCards(A, c3, h * 0.26, h * 0.2, h * 0.26, 26, h * 0.3, rng);
+        solid = lumpy(new THREE.IcosahedronGeometry(h * 0.28, 2), 0.15, rng).translate(0, h * 1.0, 0);   /* dark inner mass */
+      } else if (sp.archetype === "pine") {
+        tex = L.fan;
+        P.push({ geo: new THREE.CylinderGeometry(h * 0.03, h * 0.075, h * 1.02, 8).translate(0, h * 0.51, 0), mat: trunkMat });
+        const tiers = 7;
+        for (let i = 0; i < tiers; i++) {
+          const k = i / (tiers - 1);
+          const y = h * (0.28 + k * 0.7), reach = h * (0.42 - k * 0.32), n = Math.round(9 - k * 4);
+          for (let j = 0; j < n; j++) {
+            const a = (j / n) * Math.PI * 2 + rng.float(-0.3, 0.3) + i * 0.7;
+            const dir = new THREE.Vector3(Math.cos(a), -0.28 - k * 0.15, Math.sin(a));
+            branchCard(A, new THREE.Vector3(Math.cos(a) * h * 0.02, y, Math.sin(a) * h * 0.02), dir, reach * rng.float(0.85, 1.15), reach * 0.75, 0.45 + 0.55 * k);
+          }
+        }
+        solid = new THREE.ConeGeometry(h * 0.16, h * 0.7, 8).translate(0, h * 0.65, 0);
+      } else if (sp.archetype === "palm") {
+        tex = L.strip;
+        P.push({ geo: new THREE.CylinderGeometry(h * 0.035, h * 0.07, h, 8).translate(0, h / 2, 0).rotateZ(0.12), mat: trunkMat });
+        const top = new THREE.Vector3(h * 0.06, h * 0.99, 0);
+        for (let i = 0; i < 9; i++) {
+          const a = (i / 9) * Math.PI * 2 + rng.float(-0.2, 0.2);
+          const out = new THREE.Vector3(Math.cos(a), 0.35, Math.sin(a));
+          branchCard(A, top, out, h * 0.32, h * 0.11, 0.9);                                  /* rising half */
+          const mid = top.clone().addScaledVector(out.normalize(), h * 0.32);
+          branchCard(A, mid, new THREE.Vector3(Math.cos(a), -0.75, Math.sin(a)), h * 0.3, h * 0.1, 0.75);  /* drooping half */
+        }
+      } else {                                                                                 /* fern rosette */
+        tex = L.strip;
+        for (let i = 0; i < 7; i++) {
+          const a = (i / 7) * Math.PI * 2 + rng.float(-0.3, 0.3);
+          branchCard(A, new THREE.Vector3(0, 0, 0), new THREE.Vector3(Math.cos(a), rng.float(0.6, 1.2), Math.sin(a)), h * 0.95, h * 0.17, 0.85);
+        }
+      }
+      const cmat = cardMaterial(tex, sp, sp.glow);
+      if (solid) {
+        const inner = new THREE.MeshStandardMaterial({ color: sp.leafColor.clone().convertSRGBToLinear().multiplyScalar(0.28), roughness: 0.9 });
+        P.push({ geo: solid, mat: inner });
+      }
+      P.push({ geo: quadsGeo(A), mat: cmat, depth: cmat.userData.depth, keepColor: true });
+      for (const part of P) {
+        if (part.keepColor) continue;
+        const g = part.geo, pos = g.attributes.position;
+        g.computeBoundingBox();
+        const y0 = g.boundingBox.min.y, y1 = g.boundingBox.max.y;
+        const col = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          const t = Math.min(1, (pos.getY(i) - y0) / Math.max(1e-4, y1 - y0) * 1.6);
+          col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = 0.45 + 0.55 * t;
+        }
+        g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      }
+      return P;
+    }
     switch (sp.archetype) {
       case "broadleaf": {
         P.push({ geo: new THREE.CylinderGeometry(h * 0.05, h * 0.09, h, 6).translate(0, h / 2, 0), mat: trunkMat });
@@ -168,6 +317,7 @@
       const rarity = i === n - 1 && n > 2 ? "rare" : i >= n - 3 && n > 4 ? "uncommon" : "common";
       const sp = {
         id: planet.seedStr + ":fs" + i,
+        biome: planet.biomeKey,
         name: SW.Names.plant(rng),
         archetype: arch,
         height: rng.float(2.2, 5.5) * (mega ? rng.float(5, 9) : 1) * (arch === "fern" || arch === "reed" ? 0.4 : 1),
@@ -306,6 +456,7 @@
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
         im.castShadow = true; im.receiveShadow = true;
+        if (part.depth) im.customDepthMaterial = part.depth;
         im.userData.floraSpecies = sp;
         grp.add(im);
         /* link collider entries → instance so harvesting can hide them */
@@ -319,8 +470,8 @@
     }
 
     /* ---------- grass carpet ---------- */
-    if (density >= 2 && planet.biomeKey !== "barren") {
-      const nGrass = Math.round((160 + density * 60) * (S.cover ? 0.35 : 1));
+    if (density >= 2 && planet.biomeKey !== "barren" && !S.cover) {
+      const nGrass = Math.round((160 + density * 60) * (S.cover ? 0 : 1));   /* real plants replace the cone grass */
       const gi = new THREE.InstancedMesh(S.grassGeo, S.grassMat, nGrass);
       let placed = 0;
       for (let i = 0; i < nGrass; i++) {

@@ -12,6 +12,10 @@
   const BASE = "assets/";
   const TEXTURES = { grass: "leafy_grass", rock: "rock_face_03", sand: "coast_sand_01", snow: "snow_02", dirt: "brown_mud_rocks_01", bark: "bark_brown_02" };
   const MODELS = ["moon_rock_02", "moon_rock_03", "rock_09", "fern_02", "shrub_sorrel_01"];
+  /* Poly Haven ships the leaf cut-out as a separate map the glTF does not reference */
+  const ALPHA = { fern_02: 1, shrub_sorrel_01: 1 };
+  /* leaf-cluster cards composited from Poly Haven leaf atlases (see assets/README.md) */
+  const CARDS = { broad: "leaves_broad", willow: "leaves_willow", fan: "fronds_fan", strip: "frond_strip" };
 
   const A = { ready: false, failed: false, tex: {}, models: {}, loaded: 0, total: 0 };
   const loader = new THREE.TextureLoader();
@@ -75,8 +79,9 @@
       md.normalTexture ? loadTex(img(md.normalTexture), { flipY: false }) : null,
       pbr.metallicRoughnessTexture ? loadTex(img(pbr.metallicRoughnessTexture), { flipY: false }) : null,
     ]);
+    const alphaMap = ALPHA[name] ? await loadTex(dir + "textures/" + name + "_alpha_1k.jpg", { flipY: false }) : null;
     const mat = new THREE.MeshStandardMaterial({
-      map, normalMap, roughnessMap: arm, roughness: 1, metalness: 0,
+      map, normalMap, roughnessMap: arm, alphaMap, roughness: 1, metalness: 0,
       alphaTest: md.alphaMode === "MASK" ? (md.alphaCutoff || 0.5) : 0,
       side: md.doubleSided && md.alphaMode === "MASK" ? THREE.DoubleSide : THREE.FrontSide,
     });
@@ -87,7 +92,7 @@
 
   A.load = async function (onProgress) {
     A.onProgress = onProgress;
-    A.total = Object.keys(TEXTURES).length * 2 + MODELS.length * 5;
+    A.total = Object.keys(TEXTURES).length * 2 + MODELS.length * 5 + Object.keys(ALPHA).length + Object.keys(CARDS).length;
     try {
       const texJobs = Object.entries(TEXTURES).map(async ([k, name]) => {
         const dir = BASE + "textures/" + name + "/";
@@ -95,7 +100,13 @@
         A.tex[k] = { color: c, normal: n };
       });
       const modelJobs = MODELS.map(async (m) => { A.models[m] = await loadModel(m); });
-      await Promise.all(texJobs.concat(modelJobs));
+      A.leaf = {};
+      const cardJobs = Object.entries(CARDS).map(async ([k, f]) => {
+        const t = await loadTex(BASE + "generated/" + f + ".png", { srgb: true });
+        t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+        A.leaf[k] = t;
+      });
+      await Promise.all(texJobs.concat(modelJobs, cardJobs));
       A.tex.bark.color.repeat.set(1.5, 3); A.tex.bark.normal.repeat.set(1.5, 3);
       A.ready = true;
     } catch (e) {

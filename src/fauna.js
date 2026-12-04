@@ -29,8 +29,9 @@
         name: SW.Names.creature(rng),
         plan, role, rarity, mega,
         size: rng.float(0.5, 1.9) * (mega ? rng.float(3.2, 5) : 1) * (plan === "flyer" ? 0.6 : 1),
-        colorA: new THREE.Color().setHSL(hue, rng.float(0.35, 0.7), rng.float(0.3, 0.55)),
-        colorB: new THREE.Color().setHSL((hue + rng.float(0.06, 0.16)) % 1, rng.float(0.4, 0.75), rng.float(0.45, 0.7)),
+        colorA: new THREE.Color().setHSL(hue, rng.float(0.22, 0.52), rng.float(0.26, 0.48)),
+        pattern: rng.weighted([[0, 2], [1, 3], [2, 3]]), patScale: rng.float(3, 7),
+        colorB: new THREE.Color().setHSL((hue + rng.float(0.04, 0.12)) % 1, rng.float(0.25, 0.55), rng.float(0.4, 0.62)),
         speed: rng.float(2.2, 5) * (role === "predator" ? 1.5 : 1),
         horns: rng.chance(0.45), ears: rng.chance(0.5), beak: plan === "flyer" || rng.chance(0.2),
         weight: rarity === "common" ? 6 : rarity === "uncommon" ? 2 : 0.5,
@@ -42,17 +43,45 @@
     return list;
   }
 
+  /* ---- organic skin: smooth shading + procedural spots / stripes / mottling,
+   *      soft rim light and a lighter underbelly (all in one shared program) */
+  function skin(base, accent, sp, rough) {
+    const m = new THREE.MeshStandardMaterial({ color: base.clone().convertSRGBToLinear(), roughness: rough });
+    m.userData.u = {
+      uAccent: { value: accent.clone().convertSRGBToLinear() },
+      uPat: { value: sp.pattern || 0 }, uScale: { value: sp.patScale || 4 },
+    };
+    m.customProgramCacheKey = () => "sw-skin";
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, m.userData.u);
+      sh.vertexShader = "varying vec3 vObjP;\nvarying vec3 vObjN;\n" + sh.vertexShader.replace("#include <begin_vertex>",
+        "#include <begin_vertex>\n  vObjP = position; vObjN = normal;");
+      sh.fragmentShader = "varying vec3 vObjP;\nvarying vec3 vObjN;\nuniform vec3 uAccent;\nuniform float uPat, uScale;\n" + SW.Shaders.NOISE +
+        sh.fragmentShader.replace("#include <color_fragment>",
+          "#include <color_fragment>\n" +
+          "  { vec3 q = vObjP * uScale;\n" +
+          "    float n = swFbm3(q, 4);\n" +
+          "    float pat = uPat < 0.5 ? smoothstep(0.55, 0.62, n)\n" +
+          "              : uPat < 1.5 ? smoothstep(0.62, 0.7, swNoise3(q * 1.7))\n" +
+          "              : smoothstep(0.35, 0.65, sin(q.z * 3.0 + n * 6.0) * 0.5 + 0.5);\n" +
+          "    diffuseColor.rgb = mix(diffuseColor.rgb, uAccent * 0.55, pat * 0.7);\n" +
+          "    diffuseColor.rgb *= 0.85 + 0.3 * n;\n" +
+          "    diffuseColor.rgb = mix(diffuseColor.rgb, uAccent * 1.1, smoothstep(0.1, -0.6, normalize(vObjN).y) * 0.5); }");
+    };
+    return m;
+  }
+
   /* ---- creature mesh assembly ---------------------------------------------- */
   function buildMesh(sp) {
     const g = new THREE.Group();
-    const matA = new THREE.MeshStandardMaterial({ color: sp.colorA.clone().convertSRGBToLinear(), roughness: 0.85, flatShading: true });
-    const matB = new THREE.MeshStandardMaterial({ color: sp.colorB.clone().convertSRGBToLinear(), roughness: 0.8, flatShading: true });
+    const matA = skin(sp.colorA, sp.colorB, sp, 0.78);
+    const matB = skin(sp.colorB, sp.colorA, sp, 0.7);
     const dark = new THREE.MeshStandardMaterial({ color: 0x14161c, roughness: 0.6 });
     const s = sp.size;
     const anim = { legs: [], wings: [], tail: null, head: null, plan: sp.plan };
 
     /* body */
-    const body = new THREE.Mesh(new THREE.SphereGeometry(s * 0.55, 10, 8), matA);
+    const body = new THREE.Mesh(new THREE.SphereGeometry(s * 0.55, 24, 18), matA);
     body.scale.set(1, 0.85, sp.plan === "swimmer" ? 1.9 : 1.5);
     const bodyY = sp.plan === "flyer" ? s * 2.2 : sp.plan === "swimmer" ? 0 : s * 0.9;
     body.position.y = bodyY;
@@ -60,11 +89,11 @@
     anim.body = body; anim.bodyY = bodyY;
 
     /* head */
-    const head = new THREE.Mesh(new THREE.SphereGeometry(s * 0.32, 8, 6), matB);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(s * 0.32, 20, 14), matB);
     head.position.set(0, bodyY + s * 0.28, -s * 0.85);
     g.add(head); anim.head = head;
     for (const e of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(s * 0.07, 6, 4), dark);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(s * 0.07, 12, 8), dark);
       eye.position.set(e * s * 0.16, bodyY + s * 0.36, -s * 1.05);
       g.add(eye);
     }

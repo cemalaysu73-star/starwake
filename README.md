@@ -21,14 +21,14 @@ produces the same universe, so you can share worlds with friends
 
 | | |
 |---|---|
-| ![Bark, boulders and forest floor](docs/screenshots/surface-afternoon.jpg) | ![Photoscanned ground up close](docs/screenshots/ground-detail.jpg) |
+| ![Leafy forest with bark and shadows](docs/screenshots/surface-afternoon.jpg) | ![Photoscanned ground up close](docs/screenshots/ground-detail.jpg) |
 | ![Aurora over a frozen world](docs/screenshots/night-aurora.jpg) | ![Eclipse in orbit](docs/screenshots/space-ringed-world.jpg) |
 
 ## Features
 
 **Universe** — seeded galaxy of star systems (6 star classes, 4 factions, 7 economies, conflict levels), 14 world archetypes from verdant and oceanic to volcanic, crystalline and *anomalous*, each re-coloured and re-shaped per planet.
 
-**Graphics** — photoscanned ground (grass, dirt, sand, snow, triplanar rock on cliffs) normal-mapped and tinted per world, scanned boulders, ferns and shrubs, bark-textured trees · HDR pipeline with MSAA, bloom, sun god-rays, lens ghosts, per-world colour grading, chromatic aberration, vignette and film grain · GPU-procedural planets (oceans with sun glint, ice caps, lava seas, drifting cloud shells, lit atmospheres) · nebula skybox · animated sun · real-time sun shadows · single-pass sky shader with a perspective cloud deck, silver linings, sunsets, galaxy band, shooting stars, moons and auroras · 7 km horizon that fades into atmospheric fog.
+**Graphics** — photoscanned ground (grass, dirt, sand, snow, triplanar rock on cliffs) normal-mapped and tinted per world, scanned boulders, ferns and shrubs, trees with photographed leaf-cluster crowns and bark · HDR pipeline with MSAA, bloom, sun god-rays, lens ghosts, per-world colour grading, chromatic aberration, vignette and film grain · GPU-procedural planets (oceans with sun glint, ice caps, lava seas, drifting cloud shells, lit atmospheres) · nebula skybox · animated sun · real-time sun shadows · single-pass sky shader with a perspective cloud deck, silver linings, sunsets, galaxy band, shooting stars, moons and auroras · 7 km horizon that fades into atmospheric fog.
 
 **Planets** — streamed terrain blending ten landform profiles (continents, mountains, dunes, mesas, canyons, islands, craters, spires…), procedural flora species with rarity and yields, animated fauna that graze, flee, hunt and attack, storms that intensify hazards, oceans you can swim in.
 
